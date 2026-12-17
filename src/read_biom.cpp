@@ -14,8 +14,8 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "miint_named_parameter.hpp"
 
+#include <algorithm>
 #include <fstream>
-#include <sstream>
 
 namespace duckdb {
 
@@ -26,15 +26,15 @@ std::string ReadLocalFile(const std::string &path, const std::string &local_path
 	if (!in) {
 		throw IOException("read_biom: cannot open '%s'", path);
 	}
-	if (limit >= 0) {
-		std::string head(static_cast<size_t>(limit), '\0');
-		in.read(&head[0], limit);
-		head.resize(static_cast<size_t>(in.gcount()));
-		return head;
+	if (limit < 0) {
+		in.seekg(0, std::ios::end);
+		limit = in.tellg();
+		in.seekg(0, std::ios::beg);
 	}
-	std::ostringstream out;
-	out << in.rdbuf();
-	return out.str();
+	std::string bytes(static_cast<size_t>(std::max<std::streamsize>(limit, 0)), '\0');
+	in.read(&bytes[0], static_cast<std::streamsize>(bytes.size()));
+	bytes.resize(static_cast<size_t>(in.gcount()));
+	return bytes;
 }
 
 // The HDF5 BIOM in a file or in memory; the recorder holds the HDF5 mutex, and a reader's destructor closes
@@ -61,38 +61,55 @@ miint::BIOMTable ParseJson(const std::string &path, const std::string &text) {
 	}
 }
 
+// A QIIME 2 artifact: <uuid>/data/feature-table.biom, HDF5 (BIOMV210) or JSON (BIOMV100)
+miint::BIOMTable ReadQza(const std::string &path, const std::string &local_path) {
+	std::string member;
+	try {
+		member = miint::ExtractFromZip(ReadLocalFile(path, local_path), "/data/feature-table.biom");
+	} catch (const miint::ZipMemberNotFound &) {
+		throw IOException("read_biom: '%s' is a zip archive without a data/feature-table.biom", path);
+	} catch (const std::bad_alloc &) {
+		throw;
+	} catch (const std::exception &e) {
+		// a damaged archive: truncated, a bad checksum, a member size past what can be held
+		throw IOException("read_biom: cannot read '%s': %s", path, e.what());
+	}
+	const auto not_biom = [&]() {
+		return IOException("read_biom: '%s' holds a data/feature-table.biom that is not BIOM", path);
+	};
+	switch (miint::SniffBIOMContainer(member.substr(0, 64))) {
+	case miint::BIOMContainer::HDF5:
+		return ReadHdf5(path, [&]() {
+			try {
+				return miint::BIOMReader::ReadImage(member);
+			} catch (const std::invalid_argument &) {
+				throw not_biom();
+			}
+		});
+	case miint::BIOMContainer::JSON:
+		return ParseJson(path, member);
+	default:
+		throw not_biom();
+	}
+}
+
 } // namespace
 
 miint::BIOMTable ReadBIOMTableFunction::ReadBIOMFile(const std::string &path, const std::string &local_path) {
-	switch (miint::SniffBIOMContainer(ReadLocalFile(path, local_path, 8))) {
-	case miint::BIOMContainer::HDF5:
+	// 64 bytes: room for a byte-order mark and whitespace before a JSON table's '{'
+	switch (miint::SniffBIOMContainer(ReadLocalFile(path, local_path, 64))) {
+	case miint::BIOMContainer::JSON:
+		return ParseJson(path, ReadLocalFile(path, local_path));
+	case miint::BIOMContainer::ZIP:
+		return ReadQza(path, local_path);
+	default:
+		// HDF5, or a file HDF5 decides about: its signature may follow a user block
 		return ReadHdf5(path, [&]() {
 			if (!miint::BIOMReader::IsBIOM(local_path)) {
 				throw IOException("File is not a BIOM file: " + path);
 			}
 			return miint::BIOMReader(local_path).read();
 		});
-	case miint::BIOMContainer::JSON:
-		return ParseJson(path, ReadLocalFile(path, local_path));
-	case miint::BIOMContainer::ZIP: {
-		// a QIIME 2 artifact: <uuid>/data/feature-table.biom, HDF5 (BIOMV210) or JSON (BIOMV100)
-		std::string member;
-		try {
-			member = miint::ExtractFromZip(ReadLocalFile(path, local_path), "/data/feature-table.biom");
-		} catch (const std::runtime_error &) {
-			throw IOException("read_biom: '%s' is a zip archive without a data/feature-table.biom", path);
-		}
-		switch (miint::SniffBIOMContainer(member.substr(0, 8))) {
-		case miint::BIOMContainer::HDF5:
-			return ReadHdf5(path, [&]() { return miint::BIOMReader::ReadImage(member); });
-		case miint::BIOMContainer::JSON:
-			return ParseJson(path, member);
-		default:
-			throw IOException("read_biom: '%s' holds a data/feature-table.biom that is not BIOM", path);
-		}
-	}
-	default:
-		throw IOException("File is not a BIOM file: " + path);
 	}
 }
 

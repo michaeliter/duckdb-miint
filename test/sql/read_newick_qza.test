@@ -18,3 +18,8 @@ statement error
 SELECT * FROM read_newick('data/biom/test.qza');
 ----
 read_newick: 'data/biom/test.qza' is a zip archive without a data/tree.nwk
+
+statement error
+SELECT * FROM read_newick('data/biom/truncated.qza');
+----
+<REGEX>:IO Error: read_newick: cannot read 'data/biom/truncated\.qza': Failed to read ZIP archive.*

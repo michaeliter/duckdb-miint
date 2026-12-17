@@ -115,8 +115,12 @@ std::string ReadNewickTableFunction::ReadNewickFile(FileSystem &fs, const std::s
 	if (content.compare(0, 4, "PK\x03\x04") == 0) {
 		try {
 			return miint::ExtractFromZip(content, "/data/tree.nwk");
-		} catch (const std::runtime_error &) {
+		} catch (const miint::ZipMemberNotFound &) {
 			throw IOException("read_newick: '%s' is a zip archive without a data/tree.nwk", path);
+		} catch (const std::bad_alloc &) {
+			throw;
+		} catch (const std::exception &e) {
+			throw IOException("read_newick: cannot read '%s': %s", path, e.what());
 		}
 	}
 	return content;

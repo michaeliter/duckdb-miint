@@ -59,8 +59,8 @@ std::string ExtractFromZip(const std::string &zip_data, const std::string &subst
 	}
 
 	if (!found) {
-		throw std::runtime_error("No file containing '" + substring + "' found in ZIP archive (" +
-		                         std::to_string(num_files) + " files checked)");
+		throw ZipMemberNotFound("No file containing '" + substring + "' found in ZIP archive (" +
+		                        std::to_string(num_files) + " files checked)");
 	}
 
 	return result;

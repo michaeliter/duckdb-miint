@@ -1043,7 +1043,7 @@ SELECT * FROM 'observations.biom';
 **Behavior:**
 
 - Reads BIOM format v2.1 files (HDF5-based) and BIOM 1.0 JSON files (sparse or dense), telling them apart by their first bytes rather than their names
-- Reads a QIIME 2 `FeatureTable` artifact (`.qza`, a zip holding `<uuid>/data/feature-table.biom`, in either format). `include_filepath` names the `.qza`. A zip without that member is refused (`read_biom: '<file>' is a zip archive without a data/feature-table.biom`)
+- Reads a QIIME 2 `FeatureTable` artifact (`.qza`, a zip holding `<uuid>/data/feature-table.biom`, in either format). `include_filepath` names the `.qza`. A zip without that member is refused (`read_biom: '<file>' is a zip archive without a data/feature-table.biom`), and a damaged one with the reason (`read_biom: cannot read '<file>': Failed to read ZIP archive`)
 - A malformed JSON table is refused saying what is wrong (`read_biom: cannot read '<file>': BIOM JSON has no "rows"`)
 - Returns data in sparse COO (coordinate) format: one row per non-zero (sample, feature, value) entry
 - Reads up to 4 files at a time, one thread per file

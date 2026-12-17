@@ -11,6 +11,16 @@ namespace miint {
 
 namespace yj = duckdb_yyjson;
 
+namespace {
+
+constexpr const char *UTF8_BOM = "\xEF\xBB\xBF";
+
+size_t SkipBOM(const std::string &text) {
+	return text.compare(0, 3, UTF8_BOM) == 0 ? 3 : 0;
+}
+
+} // namespace
+
 BIOMContainer SniffBIOMContainer(const std::string &head) {
 	static const char hdf5_signature[] = "\x89HDF\r\n\x1a\n";
 	if (head.size() >= 8 && std::memcmp(head.data(), hdf5_signature, 8) == 0) {
@@ -19,7 +29,8 @@ BIOMContainer SniffBIOMContainer(const std::string &head) {
 	if (head.size() >= 4 && std::memcmp(head.data(), "PK\x03\x04", 4) == 0) {
 		return BIOMContainer::ZIP;
 	}
-	for (char c : head) {
+	for (size_t i = SkipBOM(head); i < head.size(); ++i) {
+		const char c = head[i];
 		if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
 			continue;
 		}
@@ -84,8 +95,8 @@ double Value(yj::yyjson_val *value) {
 } // namespace
 
 BIOMTable ParseBIOMJson(const std::string &text) {
-	std::unique_ptr<yj::yyjson_doc, decltype(&yj::yyjson_doc_free)> doc(yj::yyjson_read(text.data(), text.size(), 0),
-	                                                                    &yj::yyjson_doc_free);
+	std::unique_ptr<yj::yyjson_doc, decltype(&yj::yyjson_doc_free)> doc(
+	    yj::yyjson_read(text.data() + SkipBOM(text), text.size() - SkipBOM(text), 0), &yj::yyjson_doc_free);
 	if (!doc) {
 		throw Malformed("is not valid JSON");
 	}
