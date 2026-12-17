@@ -354,3 +354,73 @@ statement error
 SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := NULL);
 ----
 rarefy_feature_table: seed cannot be NULL
+
+# ── include_index: each row's sample and feature as 0-based positions among the input's distinct ids, sorted
+#    as text (dropped samples included), for callers that keep their own id tables ──
+statement ok
+CREATE TABLE ix AS SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 42, include_index := true);
+
+query T
+SELECT string_agg(column_name, ',' ORDER BY column_index) FROM duckdb_columns() WHERE table_name = 'ix';
+----
+sample_id,feature_id,value,sample_index,feature_index
+
+# s1 (index 0) is dropped; s2..s5 are 1..4 and f1..f3 are 0..2
+query I
+SELECT count(*) FROM ix WHERE sample_index <> CAST(substr(sample_id, 2) AS INTEGER) - 1
+    OR feature_index <> CAST(substr(feature_id, 2) AS INTEGER) - 1;
+----
+0
+
+query II
+SELECT min(sample_index), max(sample_index) FROM ix;
+----
+1	4
+
+# the same draw as without include_index
+query I
+SELECT count(*) FROM ((SELECT sample_id, feature_id, value FROM ix
+    EXCEPT ALL SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 42))
+    UNION ALL (SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 42)
+    EXCEPT ALL SELECT sample_id, feature_id, value FROM ix));
+----
+0
+
+# with n_iterations, after iteration's place at the front
+query T
+SELECT string_agg(name, ',') FROM (DESCRIBE SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 1, n_iterations := 2, include_index := true)) t(name);
+----
+iteration,sample_id,feature_id,value,sample_index,feature_index
+
+# ids sort as text: 's10' comes before 's9'
+statement ok
+CREATE TABLE ft_text AS SELECT * FROM (VALUES ('s9', 'b', 4.0), ('s10', 'a', 4.0), ('s10', 'b', 4.0)) t(sample_id, feature_id, value);
+
+query TI
+SELECT DISTINCT sample_id, sample_index FROM rarefy_feature_table('ft_text', depth := 4, seed := 1, include_index := true) ORDER BY 2;
+----
+s10	0
+s9	1
+
+# any subset of the columns, in any order, gives the same rows (only the columns asked for are built)
+query I
+SELECT count(*) FROM ((SELECT value, feature_index, iteration, sample_index
+    FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 3, include_index := true)
+    EXCEPT ALL SELECT value, feature_index, iteration, sample_index FROM rarefy_feature_table('ft_big', depth := 500,
+        seed := 9, n_iterations := 3, include_index := true) WHERE sample_id IS NOT NULL)
+    UNION ALL (SELECT value, feature_index, iteration, sample_index FROM rarefy_feature_table('ft_big', depth := 500,
+        seed := 9, n_iterations := 3, include_index := true) WHERE sample_id IS NOT NULL
+    EXCEPT ALL SELECT value, feature_index, iteration, sample_index
+    FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 3, include_index := true)));
+----
+0
+
+query I
+SELECT count(*) = (SELECT count(*) FROM it5) FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 5);
+----
+true
+
+statement error
+SELECT * FROM rarefy_feature_table('ft', depth := 3, include_index := NULL);
+----
+rarefy_feature_table: include_index cannot be NULL

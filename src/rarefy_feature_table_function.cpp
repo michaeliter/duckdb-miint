@@ -2,6 +2,7 @@
 #include "catalog_utils.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -57,11 +58,27 @@ struct RarefyData : public TableFunctionData {
 	bool with_replacement = false;
 	size_t n_iterations = 1;
 	bool emit_iteration = false;
+	bool include_index = false;
 	uint64_t base_seed = 0;
 	int n_threads = 1;
 	LogicalType sample_id_type = LogicalType::VARCHAR;
 	LogicalType feature_id_type = LogicalType::VARCHAR;
 };
+
+// The output columns, in the bind's order
+enum class RarefyColumn : uint8_t { ITERATION, SAMPLE_ID, FEATURE_ID, VALUE, SAMPLE_INDEX, FEATURE_INDEX, NONE };
+
+std::vector<RarefyColumn> BoundColumns(const RarefyData &data) {
+	std::vector<RarefyColumn> columns;
+	if (data.emit_iteration) {
+		columns.push_back(RarefyColumn::ITERATION);
+	}
+	columns.insert(columns.end(), {RarefyColumn::SAMPLE_ID, RarefyColumn::FEATURE_ID, RarefyColumn::VALUE});
+	if (data.include_index) {
+		columns.insert(columns.end(), {RarefyColumn::SAMPLE_INDEX, RarefyColumn::FEATURE_INDEX});
+	}
+	return columns;
+}
 
 // One nonzero cell of the rarefied table(s)
 struct RarefiedCell {
@@ -76,9 +93,10 @@ struct RarefiedCell {
 // neither the batching nor the thread count changes a draw.
 struct RarefyGlobalState : public GlobalTableFunctionState {
 	std::unique_ptr<miint::WorkerPool> pool;
-	size_t next_sample = 0;          // first kept sample not yet drawn
-	std::vector<RarefiedCell> batch; // drawn, by sample, then iteration, then feature
-	size_t cursor = 0;               // into batch
+	size_t next_sample = 0;           // first kept sample not yet drawn
+	std::vector<RarefiedCell> batch;  // drawn, by sample, then iteration, then feature
+	size_t cursor = 0;                // into batch
+	std::vector<RarefyColumn> output; // what each output column holds (projection pushdown)
 	idx_t MaxThreads() const override {
 		return 1;
 	}
@@ -122,6 +140,7 @@ unique_ptr<FunctionData> RarefyBind(ClientContext &context, TableFunctionBindInp
 	int32_t threads = 0; // 0 = follow DuckDB's TaskScheduler::NumberOfThreads()
 	bool has_iterations = false;
 	int32_t n_iterations = 1;
+	bool include_index = false;
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (kv.second.IsNull()) {
@@ -139,6 +158,8 @@ unique_ptr<FunctionData> RarefyBind(ClientContext &context, TableFunctionBindInp
 		} else if (key == "n_iterations") {
 			n_iterations = kv.second.GetValue<int32_t>();
 			has_iterations = true;
+		} else if (key == "include_index") {
+			include_index = kv.second.GetValue<bool>();
 		}
 	}
 	if (!has_depth) {
@@ -166,6 +187,7 @@ unique_ptr<FunctionData> RarefyBind(ClientContext &context, TableFunctionBindInp
 	data->sample_id_type = ResolveSampleIdOutputType(sample_id_col_type);
 	data->feature_id_type = ResolveSampleIdOutputType(feature_id_col_type);
 	data->emit_iteration = has_iterations;
+	data->include_index = include_index;
 
 	auto &sample_of = table.sample;
 	auto &feature_of = table.feature;
@@ -179,6 +201,12 @@ unique_ptr<FunctionData> RarefyBind(ClientContext &context, TableFunctionBindInp
 			                            table_name, table.sample_ids[sample_of[i]], table.feature_ids[feature_of[i]],
 			                            std::to_string(v));
 		}
+	}
+	if (include_index && std::max(table.sample_ids.size(), table.feature_ids.size()) >
+	                         static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+		throw InvalidInputException("rarefy_feature_table: include_index numbers ids as INTEGER, and '%s' has more "
+		                            "than %d distinct sample or feature ids",
+		                            table_name, std::numeric_limits<int32_t>::max());
 	}
 	data->sample_ids = std::move(table.sample_ids);
 	data->feature_ids = std::move(table.feature_ids);
@@ -266,6 +294,12 @@ unique_ptr<FunctionData> RarefyBind(ClientContext &context, TableFunctionBindInp
 	return_types.emplace_back(data->feature_id_type);
 	names.emplace_back("value");
 	return_types.emplace_back(LogicalType::DOUBLE);
+	if (data->include_index) {
+		names.emplace_back("sample_index");
+		return_types.emplace_back(LogicalType::INTEGER);
+		names.emplace_back("feature_index");
+		return_types.emplace_back(LogicalType::INTEGER);
+	}
 
 	return std::move(data);
 }
@@ -273,6 +307,12 @@ unique_ptr<FunctionData> RarefyBind(ClientContext &context, TableFunctionBindInp
 unique_ptr<GlobalTableFunctionState> RarefyInitGlobal(ClientContext &, TableFunctionInitInput &input) {
 	auto &data = input.bind_data->Cast<RarefyData>();
 	auto gstate = make_uniq<RarefyGlobalState>();
+	// only the columns the query reads are filled; a row-id request (count(*)) fills nothing
+	const auto bound = BoundColumns(data);
+	for (const auto &index : input.column_indexes) {
+		const auto id = index.GetPrimaryIndex();
+		gstate->output.push_back(id < bound.size() ? bound[id] : RarefyColumn::NONE);
+	}
 	if (data.n_threads > 1 && data.kept_samples.size() > 1) {
 		gstate->pool = std::make_unique<miint::WorkerPool>(data.n_threads);
 	}
@@ -340,30 +380,58 @@ void RarefyExecute(ClientContext &context, TableFunctionInput &input, DataChunk 
 		}
 	}
 	const idx_t n = std::min<idx_t>(STANDARD_VECTOR_SIZE, gstate.batch.size() - gstate.cursor);
+	const RarefiedCell *cells = gstate.batch.data() + gstate.cursor;
 
-	idx_t col = 0;
-	int32_t *iteration_data = nullptr;
-	if (data.emit_iteration) {
-		iteration_data = FlatVector::GetDataMutable<int32_t>(output.data[col++]);
-	}
-	auto &sample_id_vec = output.data[col++];
-	auto &feature_id_vec = output.data[col++];
-	auto value_data = FlatVector::GetDataMutable<double>(output.data[col]);
-
-	for (idx_t i = 0; i < n; ++i) {
-		const auto &cell = gstate.batch[gstate.cursor + i];
-		if (iteration_data) {
-			iteration_data[i] = cell.iteration;
+	for (idx_t col = 0; col < gstate.output.size(); ++col) {
+		auto &vec = output.data[col];
+		switch (gstate.output[col]) {
+		case RarefyColumn::ITERATION: {
+			auto out = FlatVector::GetDataMutable<int32_t>(vec);
+			for (idx_t i = 0; i < n; ++i) {
+				out[i] = cells[i].iteration;
+			}
+			break;
 		}
-		// EmitIdCell mirrors the id type; its ""/"*"→NULL sentinel branch is
-		// unreachable here (ReadFeatureTable drops NULL sample/feature ids).
-		if (i > 0 && gstate.batch[gstate.cursor + i - 1].sample == cell.sample) {
-			RepeatIdCell(sample_id_vec, i, i - 1, data.sample_id_type);
-		} else {
-			EmitIdCell(sample_id_vec, i, data.sample_ids[cell.sample], data.sample_id_type);
+		case RarefyColumn::SAMPLE_ID:
+			// EmitIdCell mirrors the id type; its ""/"*"→NULL sentinel branch is
+			// unreachable here (ReadFeatureTable drops NULL sample/feature ids).
+			for (idx_t i = 0; i < n; ++i) {
+				if (i > 0 && cells[i - 1].sample == cells[i].sample) {
+					RepeatIdCell(vec, i, i - 1, data.sample_id_type);
+				} else {
+					EmitIdCell(vec, i, data.sample_ids[cells[i].sample], data.sample_id_type);
+				}
+			}
+			break;
+		case RarefyColumn::FEATURE_ID:
+			for (idx_t i = 0; i < n; ++i) {
+				EmitIdCell(vec, i, data.feature_ids[cells[i].feature], data.feature_id_type);
+			}
+			break;
+		case RarefyColumn::VALUE: {
+			auto out = FlatVector::GetDataMutable<double>(vec);
+			for (idx_t i = 0; i < n; ++i) {
+				out[i] = cells[i].count;
+			}
+			break;
 		}
-		EmitIdCell(feature_id_vec, i, data.feature_ids[cell.feature], data.feature_id_type);
-		value_data[i] = cell.count;
+		case RarefyColumn::SAMPLE_INDEX: {
+			auto out = FlatVector::GetDataMutable<int32_t>(vec);
+			for (idx_t i = 0; i < n; ++i) {
+				out[i] = static_cast<int32_t>(cells[i].sample);
+			}
+			break;
+		}
+		case RarefyColumn::FEATURE_INDEX: {
+			auto out = FlatVector::GetDataMutable<int32_t>(vec);
+			for (idx_t i = 0; i < n; ++i) {
+				out[i] = static_cast<int32_t>(cells[i].feature);
+			}
+			break;
+		}
+		case RarefyColumn::NONE:
+			break;
+		}
 	}
 	gstate.cursor += n;
 	output.SetChildCardinality(n);
@@ -378,6 +446,8 @@ void RegisterRarefyFeatureTable(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "seed", LogicalType::INTEGER);
 	AddNamedParameter(fn, "threads", LogicalType::INTEGER);
 	AddNamedParameter(fn, "n_iterations", LogicalType::INTEGER);
+	AddNamedParameter(fn, "include_index", LogicalType::BOOLEAN);
+	fn.projection_pushdown = true;
 	loader.RegisterFunction(fn);
 }
 
