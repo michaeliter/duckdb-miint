@@ -112,3 +112,23 @@ statement error
 SELECT * FROM read_biom_metadata('data/biom/notbiom_member.qza');
 ----
 not BIOM
+
+# metadata_types.biom adds, with h5py, a float32 key and a bool key (an HDF5 enum, as h5py and
+# biom-format write numpy bools): a float32 reads as its fewest digits, a bool as JSON writes it
+query IT
+SELECT position, array_to_string(value, '|')
+FROM read_biom_metadata('data/biom/metadata_types.biom') WHERE key = 'score' ORDER BY position;
+----
+0	0.93
+1	0.5
+2	1.0
+3	0.1
+
+query IT
+SELECT position, array_to_string(value, '|')
+FROM read_biom_metadata('data/biom/metadata_types.biom') WHERE key = 'flag' ORDER BY position;
+----
+0	true
+1	false
+2	true
+3	false

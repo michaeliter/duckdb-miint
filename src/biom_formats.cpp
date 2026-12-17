@@ -169,7 +169,7 @@ bool ScalarText(yj::yyjson_val *value, std::string &out) {
 	} else if (yj::yyjson_is_sint(value)) {
 		out = std::to_string(yj::yyjson_get_sint(value));
 	} else if (yj::yyjson_is_real(value)) {
-		out = BIOMMetadataReal(yj::yyjson_get_real(value));
+		out = BIOMMetadataReal<double>(yj::yyjson_get_real(value));
 	} else {
 		return false;
 	}

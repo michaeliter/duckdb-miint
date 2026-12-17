@@ -1,4 +1,6 @@
 #include "BIOMReader.hpp"
+
+#include <cctype>
 #include <sys/stat.h>
 #include <cerrno>
 #include <cstring>
@@ -349,16 +351,43 @@ std::vector<std::string> MetadataCells(hid_t ds, size_t count, const std::string
 			std::transform(values.begin(), values.end(), cells.begin(), [](int64_t v) { return std::to_string(v); });
 		}
 		break;
-	case H5T_FLOAT: {
-		std::vector<double> values(count);
-		if (H5Dread(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+	case H5T_FLOAT:
+		// a float32 as numpy prints it, not as the double it widens to
+		if (H5Tget_size(type.id) <= sizeof(float)) {
+			std::vector<float> values(count);
+			if (H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+				throw failed();
+			}
+			std::transform(values.begin(), values.end(), cells.begin(), BIOMMetadataReal<float>);
+		} else {
+			std::vector<double> values(count);
+			if (H5Dread(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+				throw failed();
+			}
+			std::transform(values.begin(), values.end(), cells.begin(), BIOMMetadataReal<double>);
+		}
+		break;
+	case H5T_ENUM: {
+		// a member's name, lowercased: h5py writes a numpy bool as an enum of FALSE and TRUE, so a bool
+		// reads "false" or "true", as in JSON
+		const size_t size = H5Tget_size(type.id);
+		std::vector<unsigned char> values(count * size);
+		if (size == 0 || H5Dread(ds, type.id, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
 			throw failed();
 		}
-		std::transform(values.begin(), values.end(), cells.begin(), BIOMMetadataReal);
+		char member[256];
+		for (size_t i = 0; i < count; ++i) {
+			if (H5Tenum_nameof(type.id, values.data() + i * size, member, sizeof member) < 0) {
+				throw failed();
+			}
+			cells[i] = member;
+			std::transform(cells[i].begin(), cells[i].end(), cells[i].begin(),
+			               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		}
 		break;
 	}
 	default:
-		throw std::runtime_error("metadata '" + name + "' is neither text nor numbers");
+		throw std::runtime_error("metadata '" + name + "' is neither text, numbers nor an enumeration");
 	}
 	return cells;
 }

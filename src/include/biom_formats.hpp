@@ -44,13 +44,14 @@ struct BIOMMetadata {
 	}
 };
 
-//! A real as metadata text: the fewest digits that read back as `value`, with a ".0" on a whole number
-//! ("0.93", "1.0", "1e+20"), as DuckDB casts a DOUBLE to VARCHAR
-inline std::string BIOMMetadataReal(double value) {
+//! A real as metadata text: the fewest digits that read back as `value` (a double, or a float as numpy
+//! prints a float32), with a ".0" on a whole number ("0.93", "1.0", "1e+20"), as DuckDB casts to VARCHAR
+template <class Real>
+std::string BIOMMetadataReal(Real value) {
 	char text[32];
 	for (int digits = 1; digits <= 17; ++digits) {
-		std::snprintf(text, sizeof text, "%.*g", digits, value);
-		if (std::strtod(text, nullptr) == value) {
+		std::snprintf(text, sizeof text, "%.*g", digits, static_cast<double>(value));
+		if (static_cast<Real>(std::strtod(text, nullptr)) == value) {
 			break;
 		}
 	}
