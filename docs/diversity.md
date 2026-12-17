@@ -1181,7 +1181,7 @@ SELECT * FROM procrustes('ord_a', 'ord_b', permutations := 999, seed := 42);
 - `axis` (INTEGER): 0-indexed axis
 - `coordinate` (DOUBLE): the sample's coordinate on this axis, in the shared standardized frame
 - `m2` (DOUBLE): the Procrustes disparity M² — **replicated on every row** (it is a property of the whole fit). `M² = 1 − (Σσ)² ∈ [0, 1]`; `0` = a perfect superimposition
-- `pvalue` (DOUBLE): PROTEST Monte Carlo p-value, computed as vegan's `protest` (the reference implementation of Jackson 1995) computes it: (1 + #{permuted t ≥ t − √ε}) / (1 + `permutations`) on the Procrustes correlation t = √(1 − M²), ε the double machine epsilon. A permutation that fits as well as the data counts, so a few samples cannot give a p-value below the 1/n! of an exact test (q2-diversity counts only strictly smaller M²) — **replicated on every row**; `NULL` in partial mode and when `permutations := 0`
+- `pvalue` (DOUBLE): PROTEST Monte Carlo p-value, (1 + #{permuted M² ≤ M²}) / (1 + `permutations`), as Peres-Neto & Jackson (2001, p. 171) define it: the observed fit counts as one possible value of the permutation distribution, and permutations that fit as well as the data count. Equality is judged as vegan's `protest` judges it, on the Procrustes correlation t = √(1 − M²) within √ε (ε the double machine epsilon). So a permutation that reproduces the data counts, so a few samples cannot give a p-value below the 1/n! of an exact test (q2-diversity counts only strictly smaller M²) — **replicated on every row**; `NULL` in partial mode and when `permutations := 0`
 
 **Behavior:**
 
