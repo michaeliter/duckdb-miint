@@ -9,6 +9,7 @@
 
 #include "catalog_utils.hpp"
 #include "unifrac_dense_distance.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -377,7 +378,13 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 		const auto est_bytes = static_cast<idx_t>(5.0 * static_cast<double>(n) * static_cast<double>(n));
 		try {
 			reservation = MemoryReservation(context, est_bytes);
-		} catch (OutOfMemoryException &) {
+		} catch (std::exception &ex) {
+			// by type, not catch (OutOfMemoryException &): an exception thrown by
+			// DuckDB's buffer manager does not always match the extension's copy of
+			// the type (as loaded into the Python client it did not)
+			if (ErrorData(ex).Type() != ExceptionType::OUT_OF_MEMORY) {
+				throw;
+			}
 			const auto max_memory = BufferManager::GetBufferManager(context).GetMaxMemory();
 			throw InvalidInputException(
 			    "%s: distance-table '%s' has %u distinct samples; a full dense analysis needs ~%s, more than the %s "
