@@ -6,6 +6,7 @@
 
 #include "duckdb/common/types.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 // CooRow only -- deliberately NOT unifrac_support_biom.hpp, which would pull in
 // unifrac-binaries' api.hpp and re-couple these generic readers to that feature.
 #include "feature_table_row.hpp"
@@ -72,6 +73,27 @@ std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, con
 // `unifrac_distances` output, a `beta_*` macro result, or a precomputed
 // Bray-Curtis/Jaccard/Euclidean table — so ordination and the omnibus test are
 // decoupled from UniFrac.
+// Memory held outside DuckDB's buffer pool (extension heap) but counted against
+// its memory_limit for as long as this lives. Taking it asks the buffer manager
+// to make room first, evicting what it can (an in-memory table's pages go to
+// temp_directory), and throws OutOfMemoryException if even that is not enough.
+// Move-only; released on destruction.
+class MemoryReservation {
+public:
+	MemoryReservation() = default;
+	MemoryReservation(ClientContext &context, idx_t bytes);
+	~MemoryReservation();
+	MemoryReservation(MemoryReservation &&other) noexcept;
+	MemoryReservation &operator=(MemoryReservation &&other) noexcept;
+	MemoryReservation(const MemoryReservation &) = delete;
+	MemoryReservation &operator=(const MemoryReservation &) = delete;
+
+private:
+	void Release() noexcept;
+	BufferManager *buffer_manager = nullptr;
+	idx_t bytes = 0;
+};
+
 struct DenseDistanceMatrix {
 	std::vector<float> matrix;           // n*n row-major, symmetric, zero diagonal (mat[i*n+j])
 	std::vector<std::string> sample_ids; // distinct ids from both columns, lexicographically sorted
@@ -79,6 +101,9 @@ struct DenseDistanceMatrix {
 	// Output type mirrored from sample_a's input column (BIGINT/UUID → same,
 	// else VARCHAR); see ResolveSampleIdOutputType.
 	LogicalType sample_id_type = LogicalType::VARCHAR;
+	// the matrix's (and its analysis's) estimated peak, counted against
+	// memory_limit until the matrix is destroyed
+	MemoryReservation reservation;
 };
 
 // Validate a relation's shape and resolve the output type of its sample ids

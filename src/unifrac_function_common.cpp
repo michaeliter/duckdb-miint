@@ -303,6 +303,42 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 	return out;
 }
 
+MemoryReservation::MemoryReservation(ClientContext &context, idx_t bytes_p) {
+	auto &manager = BufferManager::GetBufferManager(context);
+	manager.ReserveMemory(bytes_p); // throws OutOfMemoryException if it cannot make room
+	buffer_manager = &manager;
+	bytes = bytes_p;
+}
+
+MemoryReservation::~MemoryReservation() {
+	Release();
+}
+
+MemoryReservation::MemoryReservation(MemoryReservation &&other) noexcept
+    : buffer_manager(other.buffer_manager), bytes(other.bytes) {
+	other.buffer_manager = nullptr;
+	other.bytes = 0;
+}
+
+MemoryReservation &MemoryReservation::operator=(MemoryReservation &&other) noexcept {
+	if (this != &other) {
+		Release();
+		buffer_manager = other.buffer_manager;
+		bytes = other.bytes;
+		other.buffer_manager = nullptr;
+		other.bytes = 0;
+	}
+	return *this;
+}
+
+void MemoryReservation::Release() noexcept {
+	if (buffer_manager && bytes) {
+		buffer_manager->FreeReservedMemory(bytes);
+	}
+	buffer_manager = nullptr;
+	bytes = 0;
+}
+
 DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string &table_name,
                                       const std::string &caller_name) {
 	// ── Pass 1: the id dictionary (schema probe + id-type check + sorted ids) ──
@@ -325,27 +361,30 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 
 	// ── Fail-loud size guard, before a single N² byte is allocated ──
 	// A full dense analysis needs an N×N fp32 matrix plus a fill bitmap (~5·N²
-	// bytes); with the in-place fsvd that is also the process peak. Refuse rather
-	// than let a large N drive the process into an OOM SIGKILL. The budget is what
-	// DuckDB's own memory_limit leaves unused: the matrix and skbb's workspace are
-	// plain extension heap and therefore NOT buffer-manager tracked, so
-	// memory_limit cannot stop them by itself — this check is what brings them
-	// under the user's declared limit. Placing it after pass 1 (which holds only
-	// the dictionary) means the estimate is compared against a budget that the
-	// reader has not already eaten into.
+	// bytes); with the in-place fsvd that is also the process peak. The matrix
+	// and skbb's workspace are plain extension heap, which memory_limit
+	// cannot stop by itself, so the estimate is reserved with the buffer manager
+	// first: it evicts what it can to make room (tables in an in-memory database
+	// go to temp_directory) and counts the reservation against memory_limit until
+	// the matrix is destroyed, or refuses rather than let a large N drive the
+	// process into an OOM SIGKILL. Reserving, rather than comparing the estimate
+	// with what memory_limit leaves unused, lets resident tables that fit under
+	// the limit (such as the distance table itself) be spilled for the matrix.
+	// Placing it after pass 1 (which holds only the dictionary) means the reader
+	// has not already eaten into the budget.
+	MemoryReservation reservation;
 	{
 		const auto est_bytes = static_cast<idx_t>(5.0 * static_cast<double>(n) * static_cast<double>(n));
-		auto &buffer_manager = BufferManager::GetBufferManager(context);
-		const auto max_memory = buffer_manager.GetMaxMemory();
-		const auto used_memory = buffer_manager.GetUsedMemory();
-		const idx_t budget_bytes = max_memory > used_memory ? max_memory - used_memory : 0;
-		if (est_bytes > budget_bytes) {
+		try {
+			reservation = MemoryReservation(context, est_bytes);
+		} catch (OutOfMemoryException &) {
+			const auto max_memory = BufferManager::GetBufferManager(context).GetMaxMemory();
 			throw InvalidInputException(
-			    "%s: distance-table '%s' has %u distinct samples; a full dense analysis needs ~%s, exceeding the %s "
-			    "left of the %s memory_limit. Raise memory_limit, or use progressive_pcoa_from_distances (or "
-			    "progressive_pcoa_from_unifrac) for large sample counts.",
+			    "%s: distance-table '%s' has %u distinct samples; a full dense analysis needs ~%s, more than the %s "
+			    "memory_limit can make room for, even after spilling DuckDB's tables to temp_directory. Raise "
+			    "memory_limit, or use progressive_pcoa_from_distances (or progressive_pcoa_from_unifrac) for large "
+			    "sample counts.",
 			    caller_name, table_name, n, StringUtil::BytesToHumanReadableString(est_bytes),
-			    StringUtil::BytesToHumanReadableString(budget_bytes),
 			    StringUtil::BytesToHumanReadableString(max_memory));
 		}
 	}
@@ -437,6 +476,7 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	out.sample_ids = std::move(sample_ids);
 	out.n_samples = n;
 	out.sample_id_type = ids.sample_id_type;
+	out.reservation = std::move(reservation);
 	return out;
 }
 

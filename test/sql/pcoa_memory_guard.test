@@ -1,5 +1,5 @@
 # name: test/sql/pcoa_memory_guard.test
-# description: pcoa()/permanova() over a distance table fail loud (a clear error, not an OOM SIGKILL) when the full dense N×N analysis would not fit in what is left of DuckDB's memory_limit.
+# description: pcoa()/permanova() over a distance table fail loud (a clear error, not an OOM SIGKILL) when the full dense N×N analysis would not fit in DuckDB's memory_limit, even after spilling its tables.
 # group: [sql]
 
 require miint
@@ -30,8 +30,8 @@ statement ok
 SET memory_limit='4MB';
 
 # refused before a single N² byte is allocated — the size guard, not an OOM kill.
-# The matrix is extension heap and untracked by the buffer manager, so without
-# this check memory_limit could not stop it.
+# The matrix is extension heap, which memory_limit cannot stop by itself; it is
+# reserved with the buffer manager first, and the reservation fails.
 statement error
 SELECT * FROM pcoa('dcoo_guard', n_dims := 3);
 ----
