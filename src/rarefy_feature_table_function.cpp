@@ -307,7 +307,7 @@ unique_ptr<FunctionData> RarefyBind(ClientContext &context, TableFunctionBindInp
 unique_ptr<GlobalTableFunctionState> RarefyInitGlobal(ClientContext &, TableFunctionInitInput &input) {
 	auto &data = input.bind_data->Cast<RarefyData>();
 	auto gstate = make_uniq<RarefyGlobalState>();
-	// only the columns the query reads are filled; a row-id request (count(*)) fills nothing
+	// only the columns the query reads are filled (count(*) asks for the first, as there are no virtual columns)
 	const auto bound = BoundColumns(data);
 	for (const auto &index : input.column_indexes) {
 		const auto id = index.GetPrimaryIndex();

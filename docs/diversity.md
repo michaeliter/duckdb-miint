@@ -175,7 +175,7 @@ SELECT * FROM progressive_pcoa_from_unifrac('ft_even', 'tree', variant := 'unwei
 | `with_replacement` | BOOLEAN, default `false` | `true` draws multinomially (a cell may exceed its input count); `false` draws without replacement. |
 | `seed` | INTEGER, default `-1` | `-1` uses system entropy; any `seed >= 0` fixes the draw, at any thread count. |
 | `n_iterations` | INTEGER, optional | that many independent draws, told apart by an `iteration` column (0-based) the output gains when this is given. Iteration 0 is the draw a call without `n_iterations` makes. |
-| `include_index` | BOOLEAN, default `false` | add `sample_index` and `feature_index` INTEGER columns: each row's sample and feature as its 0-based position among the input's distinct ids sorted as text (dropped samples count). Select them in place of the id columns to skip building the id text, when you keep the ids in a table of your own. |
+| `include_index` | BOOLEAN, default `false` | add `sample_index` and `feature_index` INTEGER columns: each row's sample and feature as its 0-based position among the distinct ids of the rows read, sorted as text. Rows with a NULL id or a zero or NULL value are skipped before the ids are numbered; samples later dropped for depth keep their positions. Select them in place of the id columns to skip building the id text, when you keep the ids in a table of your own. |
 | `threads` | INTEGER, default 0 | threads to draw on, one sample at a time; `0` follows DuckDB's thread count. The draw does not depend on it. |
 
 The parameter is `depth` rather than the `subsample_depth` used elsewhere on this page: the function name already supplies that context, so `subsample_depth` would be redundant here.
