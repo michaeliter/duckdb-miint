@@ -418,5 +418,18 @@
     "name": "hmmsearch_gap_error",
     "sql": "SELECT * FROM search_sequences_hmmsearch('hmmsearch_gap', 'hmmsearch_models')",
     "expect_error": "search_sequences_hmmsearch: sequence 'gap' has '-' at position 4, not a residue of alphabet amino"
+  },
+  {
+    "name": "setup_ancombc2_counts",
+    "sql": "CREATE TABLE ancombc2_counts AS SELECT 's' || lpad(s::VARCHAR, 2, '0') AS sample_id, 'f' || f AS feature_id, (CASE WHEN (s * 5 + f * 3) % 7 = 0 THEN 0 ELSE 5 + (s * 7 + f * 13) % 17 + CASE WHEN s >= 6 AND f < 2 THEN 40 ELSE 0 END END)::DOUBLE AS value FROM range(12) t(s), range(6) u(f)"
+  },
+  {
+    "name": "setup_ancombc2_meta",
+    "sql": "CREATE TABLE ancombc2_meta AS SELECT 's' || lpad(s::VARCHAR, 2, '0') AS sample_id, CASE WHEN s < 6 THEN 'ctrl' ELSE 'trt' END AS arm FROM range(12) t(s)"
+  },
+  {
+    "name": "ancombc2_zeros",
+    "sql": "SELECT string_agg(feature_id || ':' || round(log_fc, 6) || ':' || round(q_value, 6) || ':' || significant, ' ' ORDER BY feature_id) FROM ancombc2('ancombc2_counts', 'ancombc2_meta') WHERE term = 'arm'",
+    "expect": "f0:1.55522:0.00377:true f1:1.64377:0.002072:true f2:-0.276442:1.0:false f3:-0.057949:1.0:false f4:0.222628:1.0:false f5:0.000273:1.0:false"
   }
 ]
