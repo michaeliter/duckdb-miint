@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <string_view>
 #include <map>
 #include <numeric>
 #include <set>
@@ -65,19 +67,24 @@ LogicalType ProbeFeatureTableIdType(ClientContext &context, const std::string &t
 	return ResolveSampleIdOutputType(sample_id);
 }
 
-std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, const std::string &table_name,
-                                                     const std::string &caller_name, LogicalType *sample_id_type,
-                                                     LogicalType *feature_id_type) {
+namespace {
+
+// One streaming pass over a feature table: calls `row(sample_id, feature_id, value)` for every cell that is
+// not NULL in any column and not zero, and throws on a NaN value naming its cell. The string_t arguments are
+// valid only during the call. Streaming, rather than materializing the query first, keeps the reader's
+// memory to what `row` keeps.
+template <class Row>
+void ScanFeatureTable(ClientContext &context, const std::string &table_name, const std::string &caller_name,
+                      LogicalType *sample_id_type, LogicalType *feature_id_type, Row &&row) {
 	auto conn = MakeReadOnlyHelperConnection(context);
 	const auto qname = SQLIdentifier::ToString(table_name);
 
 	ProbeFeatureTableShape(conn, qname, table_name, caller_name);
 
-	// Capture the sample_id column's original SQL type (before the ::VARCHAR cast
-	// above) for callers that mirror the id type onto their output. A catalog
-	// metadata lookup — the same mechanism sequence_table_reader/tree_table_reader
-	// use — rather than a second query; the probe above already proved sample_id
-	// exists and is VARCHAR-castable, so the lookup here always finds it.
+	// Capture the id columns' original SQL types (before the ::VARCHAR cast) for callers that mirror them
+	// onto their output. A catalog metadata lookup — the same mechanism sequence_table_reader /
+	// tree_table_reader use — rather than a second query; the probe above already proved both columns
+	// exist and are VARCHAR-castable, so the lookup here always finds them.
 	if (sample_id_type != nullptr || feature_id_type != nullptr) {
 		auto cols = GetTableOrViewColumns(context, table_name, "feature-table");
 		for (idx_t i = 0; i < cols.names.size(); ++i) {
@@ -90,15 +97,12 @@ std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, con
 		}
 	}
 
-	auto result = conn.Query("SELECT sample_id::VARCHAR, feature_id::VARCHAR, value::DOUBLE FROM " + qname);
+	auto result = SubmitStream(conn, kFeatureTableProjection + qname);
 	if (result->HasError()) {
 		throw InvalidInputException("%s: failed to read feature-table '%s': %s", caller_name, table_name,
 		                            result->GetError());
 	}
-
-	std::vector<miint::unifrac::CooRow> rows;
-	auto &materialized = *result;
-	while (auto chunk = materialized.Fetch()) {
+	while (auto chunk = result->Fetch()) {
 		const idx_t n = chunk->size();
 		if (n == 0) {
 			break;
@@ -130,10 +134,68 @@ std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, con
 			if (v == 0.0) {
 				continue; // sparse-storage invariant; UnifracSupportBiomView would drop these anyway
 			}
-			rows.push_back({sid_data[si].GetString(), fid_data[fi].GetString(), v});
+			row(sid_data[si], fid_data[fi], v);
 		}
 	}
+	if (result->HasError()) {
+		throw InvalidInputException("%s: failed to read feature-table '%s': %s", caller_name, table_name,
+		                            result->GetError());
+	}
+}
+
+// Distinct ids in first-seen order, each id's text kept once
+class IdCoder {
+public:
+	explicit IdCoder(std::vector<std::string> &ids_p) : ids(ids_p) {
+	}
+	uint32_t Code(const string_t &id) {
+		const std::string_view text(id.GetData(), id.GetSize());
+		auto it = codes.find(text);
+		if (it != codes.end()) {
+			return it->second;
+		}
+		if (ids.size() == UINT32_MAX) {
+			throw InvalidInputException("feature-table has more than %u distinct ids", UINT32_MAX - 1);
+		}
+		const auto code = static_cast<uint32_t>(ids.size());
+		storage.emplace_back(text);
+		ids.push_back(storage.back());
+		codes.emplace(storage.back(), code);
+		return code;
+	}
+
+private:
+	std::vector<std::string> &ids;
+	std::deque<std::string> storage; // stable addresses for the map's views
+	std::unordered_map<std::string_view, uint32_t> codes;
+};
+
+} // namespace
+
+std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, const std::string &table_name,
+                                                     const std::string &caller_name, LogicalType *sample_id_type,
+                                                     LogicalType *feature_id_type) {
+	std::vector<miint::unifrac::CooRow> rows;
+	ScanFeatureTable(context, table_name, caller_name, sample_id_type, feature_id_type,
+	                 [&](const string_t &sid, const string_t &fid, double v) {
+		                 rows.push_back({sid.GetString(), fid.GetString(), v});
+	                 });
 	return rows;
+}
+
+CodedFeatureTable ReadCodedFeatureTable(ClientContext &context, const std::string &table_name,
+                                        const std::string &caller_name, LogicalType *sample_id_type,
+                                        LogicalType *feature_id_type) {
+	CodedFeatureTable table;
+	IdCoder samples(table.sample_ids);
+	IdCoder features(table.feature_ids);
+	ScanFeatureTable(context, table_name, caller_name, sample_id_type, feature_id_type,
+	                 [&](const string_t &sid, const string_t &fid, double v) {
+		                 table.sample.push_back(samples.Code(sid));
+		                 table.feature.push_back(features.Code(fid));
+		                 table.value.push_back(v);
+	                 });
+	return table;
 }
 
 LogicalType NativeIdPredicateType(const LogicalType &column_type) {

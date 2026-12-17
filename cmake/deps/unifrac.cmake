@@ -175,3 +175,11 @@ if(NOT EMSCRIPTEN)
   list(APPEND MIINT_LINK_LIBRARIES miint_openmp)
 endif()
 list(APPEND MIINT_WASM_LIBS ${UNIFRAC_LIB_PATH} ${SKBB_LIB_PATH})
+
+# The rarefaction samplers' accept/reject tests compare floating-point
+# expressions; contracting them into FMAs on some targets but not others would
+# move a draw that lands at a threshold between platforms.
+if(NOT MSVC)
+  set_source_files_properties(src/rarefy_core.cpp PROPERTIES COMPILE_OPTIONS
+                                                             -ffp-contract=off)
+endif()

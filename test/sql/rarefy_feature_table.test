@@ -310,6 +310,33 @@ SELECT * FROM rarefy_feature_table('ft_dup', depth := 5, seed := 1) ORDER BY ALL
 x	a	4.0
 x	b	1.0
 
+# fractional duplicates are summed before truncating: 0.6 + 0.6 is one read
+statement ok
+CREATE TABLE ft_fdup AS SELECT * FROM (VALUES ('x', 'a', 0.6), ('x', 'a', 0.6), ('x', 'b', 1.0)) t(sample_id, feature_id, value);
+
+query TTR
+SELECT * FROM rarefy_feature_table('ft_fdup', depth := 2, seed := 1) ORDER BY ALL;
+----
+x	a	1.0
+x	b	1.0
+
+# a sample past 10^12 reads is not counts (and would overflow the samplers' precision)
+statement ok
+CREATE TABLE ft_huge AS SELECT * FROM (VALUES ('x', 'a', 6e11), ('x', 'b', 6e11)) t(sample_id, feature_id, value);
+
+statement error
+SELECT * FROM rarefy_feature_table('ft_huge', depth := 2, seed := 1);
+----
+rarefy_feature_table: sample 'x' in 'ft_huge' totals more than 1000000000000
+
+# many iterations stream in batches: the row count and every iteration's total come out whole
+query II
+SELECT count(DISTINCT iteration), count(DISTINCT total) FROM (
+    SELECT iteration, sample_id, sum(value) AS total
+    FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 1000) GROUP BY ALL);
+----
+1000	1
+
 statement ok
 CREATE TABLE ft_neg AS SELECT * FROM (VALUES ('x', 'a', 5.0), ('x', 'b', -1.0)) t(sample_id, feature_id, value);
 
