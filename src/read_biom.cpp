@@ -266,7 +266,7 @@ void ReadBIOMTableFunction::Execute(ClientContext &context, TableFunctionInput &
 	    std::min(local_state.current_row + STANDARD_VECTOR_SIZE, local_state.total_rows) - local_state.current_row;
 
 	// Bound columns: the fields, then sample_index and feature_index, then filepath. Only the columns the query
-	// reads are filled (a row-id request, as count(*) makes, fills nothing).
+	// reads are filled (count(*) asks for the first, as there are no virtual columns).
 	const idx_t n_fields = bind_data.fields.size();
 	const idx_t index_end = n_fields + (bind_data.include_index ? 2 : 0);
 	const auto &table = local_state.table;
