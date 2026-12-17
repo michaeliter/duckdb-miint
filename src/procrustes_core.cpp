@@ -1,6 +1,7 @@
 #include "procrustes_core.hpp"
 #include "seeded_permutation.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -188,6 +189,12 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 	}
 	std::vector<double> shuffled(static_cast<std::size_t>(n) * d);
 
+	// A trial that fits as well as the data counts (as in vegan's protest and
+	// miint's mantel and adonis): a permutation that reproduces the data, or one
+	// of its symmetries, is as extreme as the data. Without them a few samples
+	// would give p-values below the 1/n! an exact test allows. The tolerance
+	// absorbs the last bits the trial's path and the fit's differ in.
+	const double cutoff = true_m2 + 1e-9 * std::max(true_m2, 1e-12);
 	uint32_t below = 0;
 	for (uint32_t trial = 0; trial < permutations; ++trial) {
 		::miint::ordination::detail::Shuffle(perm, rng);
@@ -198,7 +205,7 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 				dst[k] = src[k];
 			}
 		}
-		if (FullDisparity(ref, shuffled.data(), n, d) < true_m2) {
+		if (FullDisparity(ref, shuffled.data(), n, d) <= cutoff) {
 			++below;
 		}
 	}

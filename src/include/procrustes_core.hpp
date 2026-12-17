@@ -86,7 +86,8 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 // randomization test of Jackson (1995), Écoscience 2(3), 297-303; see also
 // Peres-Neto & Jackson (2001), Oecologia 129(2), 169-178. Permutes `other`'s rows
 // `permutations` times, recomputes the full-overlap disparity each trial, counts
-// trials whose disparity is strictly below `true_m2`, and returns
+// trials whose disparity is at most `true_m2` (ties count, up to a relative
+// 1e-9), and returns
 // (count + 1)/(permutations + 1) — the +1 avoids a zero p-value (scikit-bio
 // convention). `ref`/`other` are the (n x d) row-major clouds the true fit used.
 // Reproducible given `seed` on any platform: the shuffles draw from mt19937_64

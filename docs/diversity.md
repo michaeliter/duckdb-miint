@@ -1181,7 +1181,7 @@ SELECT * FROM procrustes('ord_a', 'ord_b', permutations := 999, seed := 42);
 - `axis` (INTEGER): 0-indexed axis
 - `coordinate` (DOUBLE): the sample's coordinate on this axis, in the shared standardized frame
 - `m2` (DOUBLE): the Procrustes disparity M² — **replicated on every row** (it is a property of the whole fit). `M² = 1 − (Σσ)² ∈ [0, 1]`; `0` = a perfect superimposition
-- `pvalue` (DOUBLE): PROTEST Monte Carlo p-value — **replicated on every row**; `NULL` in partial mode and when `permutations := 0`
+- `pvalue` (DOUBLE): PROTEST Monte Carlo p-value, (1 + #{permuted M² ≤ M²}) / (1 + `permutations`): a permutation that fits as well as the data counts, as in vegan's `protest`, so a few samples cannot give a p-value below the 1/n! of an exact test (q2-diversity counts only strictly smaller M²) — **replicated on every row**; `NULL` in partial mode and when `permutations := 0`
 
 **Behavior:**
 
