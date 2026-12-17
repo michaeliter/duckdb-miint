@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 #include "NewickTree.hpp"
+#include "adonis_core.hpp"
 #include "catalog_utils.hpp"
 #include "tree_table_reader.hpp"
 #include "unifrac_bptree.hpp"
@@ -78,7 +82,8 @@ struct UnifracPermanovaGlobalState : public GlobalTableFunctionState {
 // variables in the call, guaranteeing the Rule-7 invariant: identical groupings
 // under the same distance matrix produce identical pseudo-F. `caller_name`
 // prefixes the BuildGroupings error (missing sample / unknown variable).
-void RunPermanovaOnMatrix(const float *mat, uint32_t n, const std::vector<std::string> &ids,
+template <class T>
+void RunPermanovaOnMatrix(const T *mat, uint32_t n, const std::vector<std::string> &ids,
                           const std::vector<miint::unifrac::MetadataRow> &metadata_rows,
                           const std::vector<std::string> &requested_variables, uint32_t n_permutations, int seed,
                           int n_threads, int32_t iteration_index, const char *caller_name,
@@ -95,11 +100,15 @@ void RunPermanovaOnMatrix(const float *mat, uint32_t n, const std::vector<std::s
 		// seeded per call, so it is re-entrant and two queries may run at once. The
 		// scope pins this thread's OpenMP fan-out and guarantees the non-negative
 		// seed that keeps skbb off its process-global generator (see ComputeCallScope).
-		float f_stat = 0.0f;
-		float p_value = 0.0f;
+		T f_stat = 0;
+		T p_value = 0;
 		{
 			miint::unifrac::ComputeCallScope skbb(n_threads, seed);
-			skbb_permanova_fp32(n, mat, grouping.labels.data(), n_permutations, skbb.seed(), &f_stat, &p_value);
+			if constexpr (std::is_same<T, double>::value) {
+				skbb_permanova_fp64(n, mat, grouping.labels.data(), n_permutations, skbb.seed(), &f_stat, &p_value);
+			} else {
+				skbb_permanova_fp32(n, mat, grouping.labels.data(), n_permutations, skbb.seed(), &f_stat, &p_value);
+			}
 		}
 		PermanovaRow row;
 		row.iteration = iteration_index;
@@ -361,6 +370,7 @@ unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, Tabl
 	std::vector<std::string> requested_variables;
 	int32_t seed = -1;
 	int32_t threads = 0; // 0 = follow DuckDB's TaskScheduler::NumberOfThreads()
+	bool fp64 = false;
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (key == "n_permutations") {
@@ -375,6 +385,8 @@ unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, Tabl
 			seed = kv.second.GetValue<int32_t>();
 		} else if (key == "threads") {
 			threads = kv.second.GetValue<int32_t>();
+		} else if (key == "fp64") {
+			fp64 = kv.second.GetValue<bool>();
 		}
 	}
 	const int n_threads = ResolveThreadsParameter(context, threads, "permanova");
@@ -382,7 +394,7 @@ unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, Tabl
 		throw BinderException("permanova: n_permutations must be >= 1 (got %d)", n_permutations);
 	}
 
-	auto dist = ReadDistanceTable(context, table_name, "permanova");
+	auto dist = ReadDistanceTable(context, table_name, "permanova", fp64);
 	auto metadata = ReadWideMetadata(context, metadata_name, requested_variables, "permanova");
 	if (metadata.column_names.empty()) {
 		throw BinderException("permanova: metadata '%s' has no variable columns (only 'sample_id' present)",
@@ -391,16 +403,217 @@ unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, Tabl
 
 	auto data = make_uniq<UnifracPermanovaData>();
 	data->rows.reserve(metadata.column_names.size());
-	RunPermanovaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids, metadata.rows, metadata.column_names,
-	                     static_cast<uint32_t>(n_permutations), seed, n_threads, /*iteration_index*/ 0, "permanova",
-	                     data->rows);
+	if (fp64) {
+		RunPermanovaOnMatrix(dist.matrix64.data(), dist.n_samples, dist.sample_ids, metadata.rows,
+		                     metadata.column_names, static_cast<uint32_t>(n_permutations), seed, n_threads,
+		                     /*iteration_index*/ 0, "permanova", data->rows);
+	} else {
+		RunPermanovaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids, metadata.rows, metadata.column_names,
+		                     static_cast<uint32_t>(n_permutations), seed, n_threads, /*iteration_index*/ 0, "permanova",
+		                     data->rows);
+	}
 
 	DeclarePermanovaOutputSchema(return_types, names);
 
 	return std::move(data);
 }
 
+// ── adonis(distances, metadata, terms := [...]) — sequential PERMANOVA ────────
+// vegan's adonis2(by = "terms") over any distance relation, in double precision:
+// each term's sum of squares is what it explains after the terms before it, and
+// permutations may be restricted to strata (miint::ordination::Adonis). One row
+// per term that adds something, then 'residual' and 'total'.
+struct AdonisRow {
+	std::string term;
+	int32_t df;
+	double sum_of_squares;
+	double r2;
+	double f_stat; // NaN → NULL
+	double p_value;
+};
+
+struct AdonisData : public TableFunctionData {
+	std::vector<AdonisRow> rows;
+};
+
+struct AdonisGlobalState : public GlobalTableFunctionState {
+	std::vector<AdonisRow> rows;
+	size_t cursor = 0;
+	idx_t MaxThreads() const override {
+		return 1;
+	}
+};
+
+unique_ptr<FunctionData> AdonisBind(ClientContext &context, TableFunctionBindInput &input,
+                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
+	using miint::ordination::PermutationScheme;
+	const std::string table_name = input.inputs[0].GetValue<string>();
+	const std::string metadata_name = input.inputs[1].GetValue<string>();
+	RejectCTERelationName(input, table_name);
+	RejectCTERelationName(input, metadata_name);
+	if (table_name.empty() || metadata_name.empty()) {
+		throw BinderException("adonis: both positional arguments (distances, metadata) must be non-empty");
+	}
+
+	std::vector<std::string> terms;
+	std::string strata;
+	std::string permute;
+	int32_t n_permutations = 999;
+	int32_t seed = -1;
+	int32_t threads = 0;
+	for (const auto &kv : input.named_parameters) {
+		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
+		if (kv.second.IsNull()) {
+			throw BinderException("adonis: %s must not be NULL", key);
+		}
+		if (key == "terms") {
+			for (const auto &child : ListValue::GetChildren(kv.second)) {
+				if (child.IsNull()) {
+					throw BinderException("adonis: terms must not contain NULL");
+				}
+				terms.push_back(child.GetValue<string>());
+			}
+		} else if (key == "strata") {
+			strata = kv.second.GetValue<string>();
+		} else if (key == "permute") {
+			permute = StringUtil::Lower(kv.second.GetValue<string>());
+		} else if (key == "n_permutations") {
+			n_permutations = kv.second.GetValue<int32_t>();
+		} else if (key == "seed") {
+			seed = kv.second.GetValue<int32_t>();
+		} else if (key == "threads") {
+			threads = kv.second.GetValue<int32_t>();
+		}
+	}
+	if (terms.empty()) {
+		throw BinderException("adonis: terms must name at least one metadata column");
+	}
+	for (const auto &term : terms) {
+		const auto lower = StringUtil::Lower(term);
+		if (lower == "residual" || lower == "total") {
+			throw BinderException("adonis: a term may not be named '%s', which labels an output row", term);
+		}
+	}
+	if (n_permutations < 0) {
+		throw BinderException("adonis: n_permutations must be >= 0 (got %d)", n_permutations);
+	}
+	if (permute.empty()) {
+		permute = strata.empty() ? "free" : "within";
+	}
+	PermutationScheme scheme;
+	if (permute == "free") {
+		scheme = PermutationScheme::FREE;
+	} else if (permute == "within") {
+		scheme = PermutationScheme::WITHIN_STRATA;
+	} else if (permute == "whole") {
+		scheme = PermutationScheme::WHOLE_STRATA;
+	} else {
+		throw BinderException("adonis: permute must be 'free', 'within' or 'whole' (got '%s')", permute);
+	}
+	if (scheme != PermutationScheme::FREE && strata.empty()) {
+		throw BinderException("adonis: permute := '%s' needs strata := a metadata column", permute);
+	}
+	if (scheme == PermutationScheme::FREE && !strata.empty()) {
+		throw BinderException("adonis: strata has no effect with permute := 'free'; use 'within' or 'whole'");
+	}
+	const int n_threads = ResolveThreadsParameter(context, threads, "adonis");
+
+	auto dist = ReadDistanceTable(context, table_name, "adonis", /*fp64=*/true);
+	std::vector<std::string> columns = terms;
+	if (!strata.empty()) {
+		columns.push_back(strata);
+	}
+	auto metadata = ReadWideMetadata(context, metadata_name, columns, "adonis");
+	std::vector<miint::unifrac::NamedGrouping> groupings;
+	try {
+		groupings = miint::unifrac::BuildGroupings(metadata.rows, dist.sample_ids, metadata.column_names);
+	} catch (const std::invalid_argument &e) {
+		throw InvalidInputException("adonis: %s", e.what());
+	}
+	std::vector<miint::ordination::AdonisTerm> model;
+	for (size_t t = 0; t < terms.size(); ++t) {
+		model.push_back({terms[t], std::move(groupings[t].labels), groupings[t].n_groups});
+	}
+	std::vector<uint32_t> strata_codes;
+	if (!strata.empty()) {
+		strata_codes = std::move(groupings.back().labels);
+	}
+
+	miint::ordination::AdonisResult result;
+	try {
+		result = miint::ordination::Adonis(std::move(dist.matrix64), dist.n_samples, model, strata_codes, scheme,
+		                                   static_cast<uint32_t>(n_permutations), seed, n_threads);
+	} catch (const std::invalid_argument &e) {
+		throw InvalidInputException("adonis: %s", e.what());
+	}
+
+	auto data = make_uniq<AdonisData>();
+	const double nan = std::numeric_limits<double>::quiet_NaN();
+	for (const auto &t : result.terms) {
+		data->rows.push_back({t.name, static_cast<int32_t>(t.df), t.sum_of_squares, t.r2, t.f_stat, t.p_value});
+	}
+	data->rows.push_back({"residual", static_cast<int32_t>(result.df_residual), result.ss_residual,
+	                      result.ss_total != 0.0 ? result.ss_residual / result.ss_total : nan, nan, nan});
+	data->rows.push_back({"total", static_cast<int32_t>(dist.n_samples - 1), result.ss_total,
+	                      result.ss_total != 0.0 ? 1.0 : nan, nan, nan});
+
+	names.emplace_back("term");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("df");
+	return_types.emplace_back(LogicalType::INTEGER);
+	names.emplace_back("sum_of_squares");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("r2");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("f_stat");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	names.emplace_back("p_value");
+	return_types.emplace_back(LogicalType::DOUBLE);
+	return std::move(data);
+}
+
+unique_ptr<GlobalTableFunctionState> AdonisInitGlobal(ClientContext &, TableFunctionInitInput &input) {
+	auto gstate = make_uniq<AdonisGlobalState>();
+	gstate->rows = input.bind_data->Cast<AdonisData>().rows;
+	return std::move(gstate);
+}
+
+void AdonisExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &gstate = input.global_state->Cast<AdonisGlobalState>();
+	const idx_t n = std::min<idx_t>(STANDARD_VECTOR_SIZE, gstate.rows.size() - gstate.cursor);
+	auto &term_vec = output.data[0];
+	auto term_data = FlatVector::GetDataMutable<string_t>(term_vec);
+	auto df_data = FlatVector::GetDataMutable<int32_t>(output.data[1]);
+	for (idx_t i = 0; i < n; ++i) {
+		const auto &r = gstate.rows[gstate.cursor + i];
+		term_data[i] = StringVector::AddString(term_vec, r.term);
+		df_data[i] = r.df;
+		const double values[] = {r.sum_of_squares, r.r2, r.f_stat, r.p_value};
+		for (idx_t c = 0; c < 4; ++c) {
+			if (std::isnan(values[c])) {
+				FlatVector::SetNull(output.data[2 + c], i, true);
+			} else {
+				FlatVector::GetDataMutable<double>(output.data[2 + c])[i] = values[c];
+			}
+		}
+	}
+	gstate.cursor += n;
+	output.SetChildCardinality(n);
+}
+
 } // namespace
+
+void RegisterAdonis(ExtensionLoader &loader) {
+	TableFunction fn("adonis", {LogicalType::VARCHAR, LogicalType::VARCHAR}, AdonisExecute, AdonisBind,
+	                 AdonisInitGlobal);
+	AddNamedParameter(fn, "terms", LogicalType::LIST(LogicalType::VARCHAR));
+	AddNamedParameter(fn, "strata", LogicalType::VARCHAR);
+	AddNamedParameter(fn, "permute", LogicalType::VARCHAR);
+	AddNamedParameter(fn, "n_permutations", LogicalType::INTEGER);
+	AddNamedParameter(fn, "seed", LogicalType::INTEGER);
+	AddNamedParameter(fn, "threads", LogicalType::INTEGER);
+	loader.RegisterFunction(fn);
+}
 
 void RegisterUnifracPermanova(ExtensionLoader &loader) {
 	TableFunction fn("unifrac_permanova", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
@@ -427,6 +640,7 @@ void RegisterPermanovaFromDistances(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "variables", LogicalType::LIST(LogicalType::VARCHAR));
 	AddNamedParameter(fn, "seed", LogicalType::INTEGER);
 	AddNamedParameter(fn, "threads", LogicalType::INTEGER);
+	AddNamedParameter(fn, "fp64", LogicalType::BOOLEAN);
 	fn.order_preservation_type = OrderPreservationType::NO_ORDER;
 	loader.RegisterFunction(fn);
 }

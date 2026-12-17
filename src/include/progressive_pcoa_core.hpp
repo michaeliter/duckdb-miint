@@ -164,6 +164,8 @@ struct NegativeAxis {
 constexpr double kNegativeAxisTolerance = 0.01;
 NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, const float *coords,
                               const float *eigvals, uint32_t d);
+NegativeAxis FindNegativeAxis(const double *mat, bool is_distances, uint32_t n, const double *coords,
+                              const double *eigvals, uint32_t d);
 
 // Per-batch quality evidence. Each batch is placed into the shared frame by a
 // procrustes fit on the anchor overlap. Checking the placement against a full PCoA

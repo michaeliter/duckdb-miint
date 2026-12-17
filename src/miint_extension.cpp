@@ -525,6 +525,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterProgressivePcoaFromUnifrac(loader);
 	RegisterProgressivePcoaFromFeatures(loader);
 	RegisterPermanovaFromDistances(loader);
+	RegisterAdonis(loader);
 	RegisterRarefyFeatureTable(loader);
 #endif
 

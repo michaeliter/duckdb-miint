@@ -331,7 +331,7 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 }
 
 DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string &table_name,
-                                      const std::string &caller_name) {
+                                      const std::string &caller_name, bool fp64) {
 	// ── Pass 1: the id dictionary (schema probe + id-type check + sorted ids) ──
 	// Learning N before reading any distance is what keeps this bounded. The
 	// previous single-pass design had to park every row somewhere first (N was
@@ -352,7 +352,7 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 
 	// ── Fail-loud size guard, before a single N² byte is allocated ──
 	// A full dense analysis needs an N×N fp32 matrix plus a fill bitmap (~5·N²
-	// bytes); with the in-place fsvd that is also the process peak. Refuse rather
+	// bytes, ~9·N² in fp64); with the in-place fsvd that is also the process peak. Refuse rather
 	// than let a large N drive the process into an OOM SIGKILL. The budget is what
 	// DuckDB's own memory_limit leaves unused: the matrix and skbb's workspace are
 	// plain extension heap and therefore NOT buffer-manager tracked, so
@@ -361,7 +361,7 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	// the dictionary) means the estimate is compared against a budget that the
 	// reader has not already eaten into.
 	{
-		const auto est_bytes = static_cast<idx_t>(5.0 * static_cast<double>(n) * static_cast<double>(n));
+		const auto est_bytes = static_cast<idx_t>((fp64 ? 9.0 : 5.0) * static_cast<double>(n) * static_cast<double>(n));
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
 		const auto max_memory = buffer_manager.GetMaxMemory();
 		const auto used_memory = buffer_manager.GetUsedMemory();
@@ -446,8 +446,7 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	};
 
 	DenseDistanceMatrix out;
-	try {
-		miint::unifrac::DenseDistanceMatrixBuilder builder(n, sample_ids);
+	const auto stream = [&](auto &builder) {
 		// Condensed tables usually come grouped by sample_a, with sample_b running up
 		// the sorted ids: reuse sample_a's last lookup, and try the id after the last
 		// sample_b before hashing.
@@ -509,7 +508,17 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 				builder.Add(ia, ib, dv);
 			}
 		}
-		out.matrix = builder.Finish();
+	};
+	try {
+		if (fp64) {
+			miint::unifrac::DenseDistanceMatrixBuilder64 builder(n, sample_ids);
+			stream(builder);
+			out.matrix64 = builder.Finish();
+		} else {
+			miint::unifrac::DenseDistanceMatrixBuilder builder(n, sample_ids);
+			stream(builder);
+			out.matrix = builder.Finish();
+		}
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", caller_name, e.what());
 	}

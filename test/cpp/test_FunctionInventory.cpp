@@ -279,6 +279,7 @@ const std::vector<Entry> INVENTORY {
 	{"absquant_cell_counts", Class::NO_ORDER, ""},
 	{"absquant_fit_models", Class::NO_ORDER, ""},
 	{"absquant_orf_copies", Class::NO_ORDER, ""},
+	{"adonis", Class::ONE_THREAD, ""},
 	{"align_abpoa", Class::NO_ORDER, ""},
 	{"align_bowtie2", Class::NO_ORDER, ""},
 	{"align_bowtie2_sharded", Class::NO_ORDER, ""},

@@ -1,6 +1,7 @@
 absquant_cell_counts
 absquant_fit_models
 absquant_orf_copies
+adonis
 align_abpoa
 align_bowtie2
 align_bowtie2_sharded

@@ -357,3 +357,36 @@ statement error
 EXPLAIN SELECT * FROM pcoa('dist_mixed_types', n_dims := 2);
 ----
 mismatched
+
+# ── method := 'eigh': the exact ordination, in double precision ───────────────
+# scikit-bio 0.7.4 pcoa(method="eigh") of the same six samples as adonis.test:
+# eigenvalues 0.3640072905404158, 0.20290569378088857, 0.06232346906407208.
+statement ok
+CREATE TABLE d6 AS SELECT * FROM (VALUES
+    (0, 1, 0.30), (0, 2, 0.50), (0, 3, 0.70), (0, 4, 0.60), (0, 5, 0.40),
+    (1, 2, 0.45), (1, 3, 0.65), (1, 4, 0.55), (1, 5, 0.50),
+    (2, 3, 0.35), (2, 4, 0.50), (2, 5, 0.60),
+    (3, 4, 0.30), (3, 5, 0.55),
+    (4, 5, 0.40)
+) AS t(sample_a, sample_b, distance);
+
+query IRR
+SELECT DISTINCT axis, round(eigenvalue, 13), round(proportion_explained, 13)
+FROM pcoa('d6', n_dims := 3, method := 'eigh') ORDER BY axis;
+----
+0	0.3640072905404	0.5728639326538
+1	0.2029056937809	0.3193269934912
+2	0.0623234690641	0.0980828365599
+
+# fsvd in fp64 agrees with the exact answer far beyond fp32's reach
+query I
+SELECT max(abs(abs(f.coordinate) - abs(e.coordinate))) < 1e-9
+FROM pcoa('d6', n_dims := 3, method := 'eigh') e
+JOIN pcoa('d6', n_dims := 3, seed := 1, fp64 := true) f USING (sample_id, axis);
+----
+true
+
+statement error
+SELECT * FROM pcoa('d6', method := 'svd');
+----
+method must be 'fsvd' or 'eigh'

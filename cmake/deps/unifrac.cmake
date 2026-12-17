@@ -138,6 +138,8 @@ list(
   src/unifrac_subsample_bridge.cpp
   src/unifrac_pcoa_function.cpp
   src/unifrac_permanova_function.cpp
+  src/adonis_core.cpp
+  src/pcoa_eigh.cpp
   src/unifrac_faith_pd_function.cpp
   src/unifrac_distances_function.cpp
   src/rarefy_feature_table_function.cpp
@@ -160,7 +162,11 @@ list(
   test/cpp/test_UnifracSubsampleBridge.cpp
   src/progressive_pcoa_core.cpp
   test/cpp/test_ProgressivePcoa.cpp
-  test/cpp/test_SkbbConcurrency.cpp)
+  test/cpp/test_SkbbConcurrency.cpp
+  src/adonis_core.cpp
+  test/cpp/test_Adonis.cpp
+  src/pcoa_eigh.cpp
+  test/cpp/test_PcoaEigh.cpp)
 # libssu (unifrac-binaries) references libskbb (skbio) symbols, so libssu must
 # precede libskbb in link order for static-archive resolution. Native
 # libssu_inmem.a is compiled with -fopenmp (see ext/unifrac-binaries/

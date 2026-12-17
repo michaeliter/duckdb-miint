@@ -157,8 +157,11 @@ AnchorSpan BlockAnchorSpan(const std::vector<double> &block, uint32_t m, uint32_
 
 } // namespace
 
-NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, const float *coords,
-                              const float *eigvals, uint32_t d) {
+namespace {
+
+template <class T>
+NegativeAxis FindNegativeAxisT(const T *mat, bool is_distances, uint32_t n, const T *coords, const T *eigvals,
+                               uint32_t d) {
 	// y = each axis centered. For the Gram form y'Gy = sum_ij G_ij y_i y_j (G is
 	// already centered, so centering y changes nothing); for distances,
 	// G = -1/2 J D^2 J gives y'Gy = sum_ij (-1/2 d_ij^2) y_i y_j with y centered.
@@ -176,7 +179,7 @@ NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, c
 	std::vector<double> quad(d, 0.0), norm2(d, 0.0), row(d);
 	for (uint32_t i = 0; i < n; ++i) {
 		std::fill(row.begin(), row.end(), 0.0);
-		const float *mat_row = mat + static_cast<size_t>(i) * n;
+		const T *mat_row = mat + static_cast<size_t>(i) * n;
 		for (uint32_t j = 0; j < n; ++j) {
 			const double v = is_distances ? -0.5 * static_cast<double>(mat_row[j]) * mat_row[j] : mat_row[j];
 			const double *yj = y.data() + static_cast<size_t>(j) * d;
@@ -208,6 +211,18 @@ NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, c
 		}
 	}
 	return found;
+}
+
+} // namespace
+
+NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, const float *coords,
+                              const float *eigvals, uint32_t d) {
+	return FindNegativeAxisT(mat, is_distances, n, coords, eigvals, d);
+}
+
+NegativeAxis FindNegativeAxis(const double *mat, bool is_distances, uint32_t n, const double *coords,
+                              const double *eigvals, uint32_t d) {
+	return FindNegativeAxisT(mat, is_distances, n, coords, eigvals, d);
 }
 
 uint32_t ChooseWaveWidth(size_t n_anchors, uint32_t batch_size, uint32_t n_workers, uint64_t budget_bytes,

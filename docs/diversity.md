@@ -20,6 +20,7 @@ Methods to estimate alpha and beta diversity, and supporting statistics.
 - [Progressive PCoA (from UniFrac)](#progressive-pcoa-from-unifrac) - scalable UniFrac PCoA computing distances on the fly per batch (true-10M path)
 - [Progressive PCoA (from community distances)](#progressive-pcoa-from-community-distances) - the same, tree-free: block-wise Bray-Curtis/Jaccard/… straight from a feature table
 - [PERMANOVA (from a distance table)](#permanova-from-a-distance-table) - metric-agnostic PERMANOVA over any condensed distance table
+- [Sequential PERMANOVA (adonis)](#sequential-permanova-adonis) - several terms fitted in order (vegan's adonis2), with permutations free or restricted to strata
 - [Mantel test](scikit_bio.md#skb_mantel) - `skb_mantel`: correlate two condensed distance tables, with a permutation p-value (computed by scikit-bio)
 - [Two-sample Kolmogorov-Smirnov test](#two-sample-kolmogorov-smirnov-test) - `ks_2samp` over two numeric lists, with SciPy-exact p-values
 - [Sample clustering (k-means and UPGMA)](#sample-clustering-k-means-and-upgma) - group samples from ordination coordinates or a distance table
@@ -414,6 +415,8 @@ SELECT * FROM pcoa('dm', n_dims := 3, seed := 42);
 | `n_dims` | INTEGER, default 3 | number of PCoA axes to compute; must be `≤ n_samples - 1` |
 | `seed` | INTEGER, default -1 | FSVD randomization seed; `-1` = unseeded |
 | `threads` | INTEGER, default 0 | OpenMP threads; `0` follows DuckDB's thread count |
+| `method` | VARCHAR, default `'fsvd'` | `'fsvd'`, the randomized decomposition; or `'eigh'`, the exact one (see [Exact PCoA](#pcoa-eigh)) |
+| `fp64` | BOOLEAN, default false | run `'fsvd'` in double precision, at twice the memory (`'eigh'` always is) |
 
 **Output schema:** identical to [`unifrac_pcoa`](#unifrac-pcoa) — `(iteration, sample_id, axis, coordinate, eigenvalue, proportion_explained)`. `iteration` is always `0` (kept for schema parity; a distance table is a single fixed matrix, so there is no subsampling). `sample_id` mirrors the input `sample_a` type — see [Sample identifier types](#sample-identifier-types).
 
@@ -424,6 +427,7 @@ SELECT * FROM pcoa('dm', n_dims := 3, seed := 42);
 - **Equivalence:** `pcoa` over `unifrac_distances(obs, tree, variant := v, seed := s)` reproduces `unifrac_pcoa(obs, tree, variant := v, n_dims := d, seed := s)` — same matrix, same FSVD call, same seed. Coordinates match up to axis sign (compare `abs(coordinate)`) within the fp32 tolerance noted under [Reproducibility](#reproducibility).
 - **Fewer than two samples**, or **`n_dims > n_samples - 1`**: an error (an ordination is undefined).
 - <a name="pcoa-negative-axis"></a>**Negative-eigenvalue axes (a warning):** PCoA's axes are the eigenvectors of the largest *positive* eigenvalues of −½ × the squared distances, double-centered. Non-Euclidean distances such as UniFrac or Bray-Curtis also give that matrix negative eigenvalues; small ones are routine and safe to ignore. The randomized FSVD used here ranks eigenvalues by magnitude and reports magnitudes, though, so an eigenvector whose negative eigenvalue outranks one PCoA would keep (a positive eigenvalue, or zero once fewer than `n_dims` are positive) comes back as an axis with a positive `eigenvalue`. Each returned axis is therefore checked. When one's eigenvalue is negative and larger in magnitude than 1% of the largest reported eigenvalue (scikit-bio's `pcoa` threshold), a warning names the axis and its signed eigenvalue, on stderr and in [`miint_warnings()`](utilities.md). Do not interpret that axis: it is not a PCoA axis, and the axis PCoA would have returned in its place is missing from the result. The check is one extra pass over the matrix. One case goes undetected: when a positive and a negative eigenvalue have nearly the same magnitude, the FSVD can return a blend of their eigenvectors as one axis, and that axis's signed eigenvalue comes out near 0.
+- <a name="pcoa-eigh"></a>**Exact PCoA (`method := 'eigh'`):** the top `n_dims` eigenpairs of the centered matrix, in double precision, as scikit-bio's `pcoa(method="eigh")` gives them (eigenvalues and proportions to about 1e-13): eigenvalues within 1e-8 of zero are zero, an axis with a negative eigenvalue is returned as zeros (so the negative-axis warning below does not apply), and proportions are over the sum of all eigenvalues. Each axis's sign puts its largest-magnitude coordinate positive, where scikit-bio keeps LAPACK's. It costs O(n³) on one thread — about 0.1 s at 1,000 samples, 0.75 s at 2,000 — against the FSVD's O(n² · n_dims), so it suits the few hundred to few thousand samples where exactness is worth it; `seed` and `threads` do not apply. It needs two `n × n` double matrices, `16 × n_samples²` bytes.
 - <a name="pcoa-memory"></a>**Memory (and the size guard):** the ordination itself is dense, needing roughly `5 × n_samples²` bytes — about 3 GB at 25,000 samples, 18 GB at 60,000 — independent of how many pairs the input has. The distances are *streamed* into that matrix (the relation is scanned twice: once to enumerate the sample ids, once to fill), so nothing per-row is held. Because the matrix is allocated outside DuckDB's buffer manager, `memory_limit` cannot bound it on its own; instead `pcoa` estimates the requirement up front and **refuses with a clear error** when it exceeds what `memory_limit` leaves unused, naming both levers (raise `memory_limit`, or switch to [`progressive_pcoa_from_distances`](#progressive-pcoa-from-a-distance-table), which never forms the dense matrix). Raising `memory_limit` above physical RAM re-enables the OOM this guard exists to prevent.
 - **The relation must be stable across scans.** Since it is read twice, a relation that returns different rows each time — a view over `random()` or `nextval()`, or a file rewritten mid-query — is rejected with an error naming the unexpected id, rather than silently producing a wrong or incomplete matrix. Materialize such input into a table first.
 
@@ -694,6 +698,7 @@ SELECT * FROM permanova('dm', 'metadata',
 | `variables` | VARCHAR[], default all non-`sample_id` columns | metadata columns to test |
 | `seed` | INTEGER, default -1 | permutation seed; `-1` = unseeded |
 | `threads` | INTEGER, default 0 | OpenMP threads; `0` follows DuckDB's thread count |
+| `fp64` | BOOLEAN, default false | compute in double precision, at twice the memory: `f_stat` then matches scikit-bio's `permanova` to about 1e-12, where fp32 agrees to about 1e-5 |
 
 **Output schema:** identical to [`unifrac_permanova`](#unifrac-permanova) — `(iteration, variable, n_groups, f_stat, p_value, n_permutations)`. `iteration` is always `0`. There is no `sample_id` output, so no id-type mirroring.
 
@@ -702,6 +707,44 @@ SELECT * FROM permanova('dm', 'metadata',
 - **Input shape / completeness:** the same dense-matrix construction and [completeness requirement](#distance-table-completeness) as `pcoa`.
 - **Metadata alignment:** every sample in the distance matrix must have a row for each tested variable, else an error naming the missing sample and variable; metadata samples not present in the distance matrix are ignored. A NULL metadata value is treated as an (empty-string) group value — filter the metadata first if you want NULL samples dropped.
 - **Equivalence:** `permanova` over `unifrac_distances(obs, tree, variant := v, seed := s)` reproduces `unifrac_permanova(obs, tree, metadata, variant := v, seed := s)` under the same `seed` and `n_permutations`: `p_value` is byte-identical (same permutations) and `f_stat` matches within `1e-5` (fp32; see the [reproducibility note](#reproducibility)).
+- Each variable is tested on its own, with permutations free across all samples. For several terms fitted in sequence, or permutations restricted to blocks, use [`adonis`](#sequential-permanova-adonis).
+
+---
+
+### Sequential PERMANOVA (adonis)
+
+`adonis(distances, metadata, terms := [...])` is PERMANOVA with sequential (type I) sums of squares, as vegan's `adonis2(by = "terms")`: each term is fitted after the ones before it, so its sum of squares — and its R² — is what it explains beyond them. With one term it is the classic PERMANOVA, and gives the same pseudo-F as [`permanova`](#permanova-from-a-distance-table)`(fp64 := true)`. Permutations can be restricted to strata, for paired and repeated-measures designs.
+
+```sql
+-- How much do subjects differ, and how much does the visit add beyond that?
+SELECT * FROM adonis('dm', 'metadata', terms := ['subject', 'visit'], seed := 42);
+
+-- A paired test: swap the two samples of each pair, never samples between pairs
+SELECT * FROM adonis('dm', 'metadata', terms := ['treated'], strata := 'pair', seed := 42);
+```
+
+**Parameters:**
+
+| Parameter | Type and default | Description |
+| --- | --- | --- |
+| `distances` | VARCHAR | name of the condensed distance relation exposing `(sample_a, sample_b, distance)` |
+| `metadata` | VARCHAR | name of the wide-form metadata relation — a `sample_id` column plus one column per variable (see [Metadata](#metadata)) |
+| `terms` | VARCHAR[], required | categorical metadata columns, in the order they are fitted |
+| `strata` | VARCHAR, default none | metadata column of blocks to restrict permutations to |
+| `permute` | VARCHAR, default `'within'` with `strata`, else `'free'` | `'free'` shuffles all samples; `'within'` shuffles only within each stratum; `'whole'` moves strata as units, each to another stratum of the same size, keeping the order inside (vegan's whole-plot permutation — for a term that is constant within strata) |
+| `n_permutations` | INTEGER, default 999 | permutations for the p-values; `0` gives NULL p-values |
+| `seed` | INTEGER, default -1 | permutation seed; `-1` = unseeded |
+| `threads` | INTEGER, default 0 | threads; `0` follows DuckDB's thread count |
+
+**Output:** one row per term that adds something, in order, then `residual` and `total` — `(term, df, sum_of_squares, r2, f_stat, p_value)`; `f_stat` and `p_value` are NULL on the last two.
+
+**Behavior:**
+
+- **Computation:** double precision throughout. Each term's centered indicator columns are projected off those of the terms before it and reduced to an orthonormal basis (singular values above 1e-9·√n); its sum of squares is that basis's share of the double-centered matrix −½·D². Every term is tested on the same permutations, which move whole rows of the model, and p = (1 + #{F* ≥ F}) / (1 + `n_permutations`).
+- **A term the earlier ones fully explain** (one level per subject after `subject`, say) has no degrees of freedom left, and is left out of the output.
+- **Reproducible:** a `seed` gives the same p-values on every platform and at any `threads`; the permutations come from one generator, drawn in order, and every score is computed the same way however the work is split.
+- **Metadata alignment** is as for [`permanova`](#permanova-from-a-distance-table): every sample needs a value for every term and for `strata`; a NULL value is its own (empty-string) level. A term may not be named `residual` or `total`.
+- **Cost:** a term with p basis columns costs about 2·n²·p operations per permutation; models with many columns (a subject term with a level per few samples) switch to a pass over the matrix per permutation, n²/2 reads whatever p is. Memory is the `n × n` double matrix, plus one per term in that second mode.
 
 ---
 

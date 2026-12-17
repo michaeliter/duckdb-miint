@@ -8,6 +8,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <cstdlib>
 #include <unordered_set>
@@ -23,6 +24,7 @@
 #include "unifrac_bptree.hpp"
 #include "unifrac_dense_distance.hpp"
 #include "unifrac_distance.hpp"
+#include "pcoa_eigh.hpp"
 #include "unifrac_function_common.hpp"
 #include "unifrac_omp_scope.hpp"
 #include "unifrac_support_biom.hpp"
@@ -110,6 +112,9 @@ struct UnifracPcoaData : public TableFunctionData {
 	int32_t n_dims = 3;
 	int32_t seed = -1;
 	int n_threads = 1;
+	// ── DISTANCES only ──
+	bool eigh = false; // method := 'eigh': exact, double precision (PcoaEigh)
+	bool fp64 = false; // fsvd in double precision
 
 	// ── UNIFRAC only ──
 	std::string tree_name;
@@ -164,7 +169,8 @@ std::vector<std::string> CollectIds(char **ids, int n) {
 // matrix the in-place call leaves in `mat`, so the check needs no N×N copy; that
 // is the backend's behavior rather than its documented contract, and a C++ test
 // pins it.
-miint::progressive::NegativeAxis RunPcoaOnMatrix(float *mat, uint32_t n, const std::vector<std::string> &ids,
+template <class T>
+miint::progressive::NegativeAxis RunPcoaOnMatrix(T *mat, uint32_t n, const std::vector<std::string> &ids,
                                                  uint32_t n_dims, int seed, int n_threads, int32_t iteration_index,
                                                  const char *caller_name, std::vector<PcoaRow> &out_rows) {
 	if (n < n_dims + 1) {
@@ -173,9 +179,9 @@ miint::progressive::NegativeAxis RunPcoaOnMatrix(float *mat, uint32_t n, const s
 		                            caller_name, n, n_dims, n_dims + 1);
 	}
 
-	std::vector<float> eigvals(n_dims);
-	std::vector<float> samples(static_cast<size_t>(n) * n_dims);
-	std::vector<float> prop(n_dims);
+	std::vector<T> eigvals(n_dims);
+	std::vector<T> samples(static_cast<size_t>(n) * n_dims);
+	std::vector<T> prop(n_dims);
 
 	// No process-wide lock: skbb's ordination is re-entrant once its randomization
 	// is seeded per call, so two queries may ordinate at the same time. The scope
@@ -183,7 +189,11 @@ miint::progressive::NegativeAxis RunPcoaOnMatrix(float *mat, uint32_t n, const s
 	// keeps skbb off its process-global generator (see ComputeCallScope).
 	{
 		miint::unifrac::ComputeCallScope skbb(n_threads, seed);
-		skbb_pcoa_fsvd_inplace_fp32(n, mat, n_dims, skbb.seed(), eigvals.data(), samples.data(), prop.data());
+		if constexpr (std::is_same<T, double>::value) {
+			skbb_pcoa_fsvd_inplace_fp64(n, mat, n_dims, skbb.seed(), eigvals.data(), samples.data(), prop.data());
+		} else {
+			skbb_pcoa_fsvd_inplace_fp32(n, mat, n_dims, skbb.seed(), eigvals.data(), samples.data(), prop.data());
+		}
 	}
 
 	// samples is laid out (n × n_dims), sample-major. The header comment in
@@ -483,17 +493,37 @@ void RunUnifracPcoa(ClientContext &context, const UnifracPcoaData &data, std::ve
 // The metric-agnostic ordination: read the condensed relation into a dense matrix
 // and ordinate it. Runs per execution — see UnifracPcoaData.
 void RunPcoaFromDistances(ClientContext &context, const UnifracPcoaData &data, std::vector<PcoaRow> &out_rows) {
-	auto dist = ReadDistanceTable(context, data.table_name, "pcoa");
-	if (static_cast<uint32_t>(data.n_dims) > dist.n_samples - 1) {
+	auto dist = ReadDistanceTable(context, data.table_name, "pcoa", data.eigh || data.fp64);
+	const auto n_dims = static_cast<uint32_t>(data.n_dims);
+	if (n_dims > dist.n_samples - 1) {
 		throw InvalidInputException(
 		    "pcoa: n_dims (%d) must be <= n_samples - 1 (%u). PCoA loses one dimension to centering.", data.n_dims,
 		    dist.n_samples - 1);
 	}
-	out_rows.reserve(static_cast<size_t>(dist.n_samples) * static_cast<size_t>(data.n_dims));
-	const auto neg = RunPcoaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids,
-	                                 static_cast<uint32_t>(data.n_dims), data.seed, data.n_threads,
-	                                 /*iteration_index*/ 0, "pcoa", out_rows);
-	WarnIfNegativeAxis(context, "pcoa", neg, static_cast<uint32_t>(data.n_dims), /*only_first=*/false);
+	out_rows.reserve(static_cast<size_t>(dist.n_samples) * n_dims);
+	if (data.eigh) {
+		// Exact: a negative eigenvalue's axis is zeros, as scikit-bio returns it,
+		// never a positive axis's stand-in, so there is nothing to warn about.
+		const auto result = miint::ordination::PcoaEigh(dist.matrix64, dist.n_samples, n_dims);
+		for (uint32_t s = 0; s < dist.n_samples; ++s) {
+			for (uint32_t axis = 0; axis < n_dims; ++axis) {
+				PcoaRow row;
+				row.iteration = 0;
+				row.sample_id = dist.sample_ids[s];
+				row.axis = static_cast<int32_t>(axis);
+				row.coordinate = result.coordinates[static_cast<size_t>(s) * n_dims + axis];
+				row.eigenvalue = result.eigenvalues[axis];
+				row.proportion_explained = result.proportion_explained[axis];
+				out_rows.push_back(std::move(row));
+			}
+		}
+		return;
+	}
+	const auto neg = data.fp64 ? RunPcoaOnMatrix(dist.matrix64.data(), dist.n_samples, dist.sample_ids, n_dims,
+	                                             data.seed, data.n_threads, /*iteration_index*/ 0, "pcoa", out_rows)
+	                           : RunPcoaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids, n_dims, data.seed,
+	                                             data.n_threads, /*iteration_index*/ 0, "pcoa", out_rows);
+	WarnIfNegativeAxis(context, "pcoa", neg, n_dims, /*only_first=*/false);
 }
 
 // The ordination happens HERE, once per execution, rather than in Bind.
@@ -609,6 +639,8 @@ unique_ptr<FunctionData> PcoaFromDistancesBind(ClientContext &context, TableFunc
 	int32_t n_dims = 3;
 	int32_t seed = -1;
 	int32_t threads = 0; // 0 = follow DuckDB's TaskScheduler::NumberOfThreads()
+	std::string method = "fsvd";
+	bool fp64 = false;
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (key == "n_dims") {
@@ -617,7 +649,17 @@ unique_ptr<FunctionData> PcoaFromDistancesBind(ClientContext &context, TableFunc
 			seed = kv.second.GetValue<int32_t>();
 		} else if (key == "threads") {
 			threads = kv.second.GetValue<int32_t>();
+		} else if (key == "method") {
+			if (kv.second.IsNull()) {
+				throw BinderException("pcoa: method must not be NULL");
+			}
+			method = StringUtil::Lower(kv.second.GetValue<string>());
+		} else if (key == "fp64") {
+			fp64 = !kv.second.IsNull() && kv.second.GetValue<bool>();
 		}
+	}
+	if (method != "fsvd" && method != "eigh") {
+		throw BinderException("pcoa: method must be 'fsvd' or 'eigh' (got '%s')", method);
 	}
 	const int n_threads = ResolveThreadsParameter(context, threads, "pcoa");
 	if (n_dims < 1) {
@@ -634,6 +676,8 @@ unique_ptr<FunctionData> PcoaFromDistancesBind(ClientContext &context, TableFunc
 	data->n_dims = n_dims;
 	data->seed = seed;
 	data->n_threads = n_threads;
+	data->eigh = method == "eigh";
+	data->fp64 = fp64;
 
 	DeclarePcoaOutputSchema(data->sample_id_type, return_types, names);
 
@@ -3004,6 +3048,8 @@ void RegisterPcoaFromDistances(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "n_dims", LogicalType::INTEGER);
 	AddNamedParameter(fn, "seed", LogicalType::INTEGER);
 	AddNamedParameter(fn, "threads", LogicalType::INTEGER);
+	AddNamedParameter(fn, "method", LogicalType::VARCHAR);
+	AddNamedParameter(fn, "fp64", LogicalType::BOOLEAN);
 	fn.order_preservation_type = OrderPreservationType::NO_ORDER;
 	loader.RegisterFunction(fn);
 }

@@ -74,6 +74,7 @@ std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, con
 // decoupled from UniFrac.
 struct DenseDistanceMatrix {
 	std::vector<float> matrix;           // n*n row-major, symmetric, zero diagonal (mat[i*n+j])
+	std::vector<double> matrix64;        // the same in double, filled instead when read with fp64
 	std::vector<std::string> sample_ids; // distinct ids from both columns, lexicographically sorted
 	uint32_t n_samples = 0;
 	// Output type mirrored from sample_a's input column (BIGINT/UUID → same,
@@ -167,8 +168,10 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 // into DenseDistanceMatrix::sample_id_type. sample_a and sample_b are merged into
 // one dictionary emitted under that type, so their resolved output types must
 // match (else a BinderException) — sample_a's is mirrored.
+//! With `fp64`, the matrix is built in double (DenseDistanceMatrix::matrix64) and
+//! `matrix` is left empty.
 DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string &table_name,
-                                      const std::string &caller_name);
+                                      const std::string &caller_name, bool fp64 = false);
 
 // A dense point cloud materialized from a coordinate relation in pcoa's long
 // form (`sample_id, axis, coordinate`) — the shape every ordination in this

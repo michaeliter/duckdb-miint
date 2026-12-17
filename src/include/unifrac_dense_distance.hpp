@@ -55,9 +55,11 @@ struct DistanceEntry {
 //
 // Self-pairs (i == j) with distance 0 are ignored: the diagonal is
 // definitionally zero and does not count toward completeness.
-class DenseDistanceMatrixBuilder {
+//! T is the cell type: float (the default, as the fsvd kernels take) or double.
+template <class T>
+class BasicDenseDistanceMatrixBuilder {
 public:
-	DenseDistanceMatrixBuilder(uint32_t n, const std::vector<std::string> &ids) : n_(n), ids_(ids) {
+	BasicDenseDistanceMatrixBuilder(uint32_t n, const std::vector<std::string> &ids) : n_(n), ids_(ids) {
 		if (n < 2) {
 			throw std::invalid_argument("a distance matrix requires at least 2 distinct samples (got " +
 			                            std::to_string(n) + ")");
@@ -75,7 +77,7 @@ public:
 			throw std::invalid_argument("distance matrix too large: " + std::to_string(n) + " samples");
 		}
 		const size_t nn = static_cast<size_t>(nn64);
-		matrix_.assign(nn, 0.0f);
+		matrix_.assign(nn, T(0));
 		// Separate "filled" bitmap: a genuine off-diagonal distance of 0.0 is
 		// indistinguishable from an unwritten cell in `matrix_` alone, so we
 		// cannot use a value sentinel for the completeness / conflict checks.
@@ -105,7 +107,7 @@ public:
 		}
 		const size_t ij = static_cast<size_t>(i) * n_ + j;
 		const size_t ji = static_cast<size_t>(j) * n_ + i;
-		const float v = static_cast<float>(distance);
+		const T v = static_cast<T>(distance);
 		if (filled_[ij]) {
 			if (matrix_[ij] != v) {
 				throw std::invalid_argument("conflicting distances for pair ('" + ids_[i] + "', '" + ids_[j] + "')");
@@ -121,7 +123,7 @@ public:
 
 	// Validates completeness and hands over the matrix. The fill bitmap is
 	// released here, so the caller is left holding only the matrix itself.
-	std::vector<float> Finish() {
+	std::vector<T> Finish() {
 		const uint64_t expected = static_cast<uint64_t>(n_) * static_cast<uint64_t>(n_ - 1) / 2;
 		if (pairs_filled_ < expected) {
 			for (uint32_t i = 0; i + 1 < n_; ++i) {
@@ -141,10 +143,13 @@ public:
 private:
 	uint32_t n_;
 	const std::vector<std::string> &ids_;
-	std::vector<float> matrix_;
+	std::vector<T> matrix_;
 	std::vector<char> filled_;
 	uint64_t pairs_filled_ = 0;
 };
+
+using DenseDistanceMatrixBuilder = BasicDenseDistanceMatrixBuilder<float>;
+using DenseDistanceMatrixBuilder64 = BasicDenseDistanceMatrixBuilder<double>;
 
 // Build a dense n×n symmetric row-major fp32 distance matrix (zero diagonal)
 // from resolved off-diagonal entries. Every unordered pair must be provided

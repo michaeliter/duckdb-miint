@@ -13,6 +13,7 @@ void RegisterProgressivePcoaFromDistances(ExtensionLoader &loader);
 void RegisterProgressivePcoaFromUnifrac(ExtensionLoader &loader);
 void RegisterProgressivePcoaFromFeatures(ExtensionLoader &loader);
 void RegisterPermanovaFromDistances(ExtensionLoader &loader);
+void RegisterAdonis(ExtensionLoader &loader);
 void RegisterRarefyFeatureTable(ExtensionLoader &loader);
 // RegisterPickAnchors lives in pick_anchors.hpp: it consumes ordination
 // coordinates, not a feature table or a tree, so it carries no UniFrac dependency
