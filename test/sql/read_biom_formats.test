@@ -126,3 +126,34 @@ statement error
 SELECT * FROM read_biom('data/biom/test.biom', include_index := NULL);
 ----
 read_biom: include_index cannot be NULL
+
+# ── only the columns a query reads are built: any subset, in any order, gives the same rows ──
+query I
+SELECT count(*) FROM ((SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true)
+    EXCEPT ALL SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true) WHERE sample_id IS NOT NULL)
+    UNION ALL (SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true) WHERE feature_id IS NOT NULL
+    EXCEPT ALL SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true)));
+----
+0
+
+query I
+SELECT count(*) = (SELECT count(*) FROM read_biom('data/biom/empties.biom', include_index := true))
+FROM read_biom('data/biom/empties.biom');
+----
+true
+
+query RT
+SELECT value, filepath FROM read_biom('data/biom/empties.biom', include_filepath := true) ORDER BY value LIMIT 1;
+----
+1.0	data/biom/empties.biom
+
+# several files, the id column alone (alpha holds no count, so no row)
+query T
+SELECT DISTINCT feature_id FROM read_biom(['data/biom/empties.biom', 'data/biom/empties.json.biom']) ORDER BY 1;
+----
+mid
+zeta

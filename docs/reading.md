@@ -1030,7 +1030,7 @@ SELECT * FROM 'observations.biom';
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
-- `include_index` (BOOLEAN, optional, default false): Add `sample_index` and `feature_index`, each cell's 0-based positions in its file's sample and feature id lists (as [`read_biom_ids`](#biom-ids) gives them)
+- `include_index` (BOOLEAN, optional, default false): Add `sample_index` and `feature_index`, each cell's 0-based positions in its file's sample and feature id lists (as [`read_biom_ids`](#biom-ids) gives them). Only the columns a query reads are built, so selecting the indices in place of the ids skips the id text
 
 **Output schema:**
 

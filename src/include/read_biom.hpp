@@ -49,6 +49,7 @@ public:
 		std::vector<std::string> local_paths;  // Resolved local paths (for BIOMReader)
 		miint::ResolvedFileSet resolved_files; // RAII cleanup for temp files
 		size_t current_file_idx;
+		std::vector<idx_t> column_ids; // the bound column each output column holds (projection pushdown)
 
 		idx_t MaxThreads() const override {
 			// Use conservative fixed-thread approach with 4 threads

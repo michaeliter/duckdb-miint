@@ -170,7 +170,11 @@ unique_ptr<GlobalTableFunctionState> ReadBIOMTableFunction::InitGlobal(ClientCon
 	// Resolve remote paths to local temp files
 	auto resolved = miint::RemoteFileHelper::ResolveAllToLocal(fs, context, data.biom_paths);
 
-	return duckdb::make_uniq<GlobalState>(data.biom_paths, std::move(resolved));
+	auto gstate = duckdb::make_uniq<GlobalState>(data.biom_paths, std::move(resolved));
+	for (const auto &index : input.column_indexes) {
+		gstate->column_ids.push_back(index.GetPrimaryIndex());
+	}
+	return std::move(gstate);
 }
 
 unique_ptr<LocalTableFunctionState> ReadBIOMTableFunction::InitLocal(ExecutionContext &context,
@@ -260,21 +264,22 @@ void ReadBIOMTableFunction::Execute(ClientContext &context, TableFunctionInput &
 	size_t n_rows =
 	    std::min(local_state.current_row + STANDARD_VECTOR_SIZE, local_state.total_rows) - local_state.current_row;
 
-	for (size_t i = 0; i < bind_data.fields.size(); i++) {
-		auto &result_vector = output.data[i];
-		auto &field = bind_data.fields[i];
-		SetResultVector(result_vector, field, local_state.table, local_state.current_row, n_rows);
-	}
-
-	idx_t col = bind_data.fields.size();
-	if (bind_data.include_index) {
-		SetResultVectorIndex(output.data[col++], local_state.table.COOSampleIndices(), local_state.current_row, n_rows);
-		SetResultVectorIndex(output.data[col++], local_state.table.COOFeatureIndices(), local_state.current_row,
-		                     n_rows);
-	}
-	if (bind_data.include_filepath) {
-		auto &result_vector = output.data[col];
-		SetResultVectorFilepath(result_vector, local_state.path, n_rows);
+	// Bound columns: the fields, then sample_index and feature_index, then filepath. Only the columns the query
+	// reads are filled (a row-id request, as count(*) makes, fills nothing).
+	const idx_t n_fields = bind_data.fields.size();
+	const idx_t index_end = n_fields + (bind_data.include_index ? 2 : 0);
+	const auto &table = local_state.table;
+	for (idx_t c = 0; c < global_state.column_ids.size(); c++) {
+		const idx_t id = global_state.column_ids[c];
+		auto &result_vector = output.data[c];
+		if (id < n_fields) {
+			SetResultVector(result_vector, bind_data.fields[id], table, local_state.current_row, n_rows);
+		} else if (id < index_end) {
+			const auto &indices = id == n_fields ? table.COOSampleIndices() : table.COOFeatureIndices();
+			SetResultVectorIndex(result_vector, indices, local_state.current_row, n_rows);
+		} else if (bind_data.include_filepath && id == index_end) {
+			SetResultVectorFilepath(result_vector, local_state.path, n_rows);
+		}
 	}
 
 	output.SetChildCardinality(n_rows);
@@ -283,6 +288,7 @@ void ReadBIOMTableFunction::Execute(ClientContext &context, TableFunctionInput &
 
 TableFunction ReadBIOMTableFunction::GetFunction() {
 	auto tf = TableFunction("read_biom", {LogicalType::ANY}, Execute, Bind, InitGlobal);
+	tf.projection_pushdown = true;
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "include_index", LogicalType::BOOLEAN);
 	tf.init_local = InitLocal;
