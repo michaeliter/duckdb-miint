@@ -141,6 +141,7 @@ list(
   src/unifrac_faith_pd_function.cpp
   src/unifrac_distances_function.cpp
   src/rarefy_feature_table_function.cpp
+  src/rarefy_core.cpp
   src/progressive_pcoa_core.cpp)
 list(
   APPEND
@@ -151,6 +152,8 @@ list(
   src/unifrac_distance.cpp
   src/unifrac_omp_scope.cpp
   src/unifrac_subsample_bridge.cpp
+  src/rarefy_core.cpp
+  test/cpp/test_RarefyCore.cpp
   test/cpp/test_UnifracSupportBiom.cpp
   test/cpp/test_UnifracBptree.cpp
   test/cpp/test_UnifracMetadata.cpp

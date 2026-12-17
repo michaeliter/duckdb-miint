@@ -158,7 +158,7 @@ Rarefy a feature table to an even per-sample depth and return **the rarefied tab
 ```sql
 -- rarefy once, then reuse that one table for every downstream analysis
 CREATE TABLE ft_even AS
-    SELECT * FROM rarefy_feature_table('observations', depth := 1000, seed := 42, threads := 8)
+    SELECT * FROM rarefy_feature_table('observations', depth := 1000, seed := 42)
     ORDER BY sample_id;
 
 SELECT * FROM progressive_pcoa_from_unifrac('ft_even', 'tree', variant := 'unweighted', n_dims := 10);
@@ -172,21 +172,24 @@ SELECT * FROM progressive_pcoa_from_unifrac('ft_even', 'tree', variant := 'unwei
 | --- | --- | --- |
 | `feature_table` | VARCHAR | name of the feature relation exposing `(sample_id, feature_id, value)` (see [Feature table](#feature-table)) |
 | `depth` | INTEGER, **required** | target per-sample total count. No default — there is no defensible universal depth, and a silent one would change every downstream result. |
-| `with_replacement` | BOOLEAN, default `false` | `true` draws multinomially (a cell may exceed its input count); `false` permutes without replacement. |
-| `seed` | INTEGER, default `-1` | `-1` uses system entropy; any `seed >= 0` is deterministic — subject to the thread-count caveat below. |
-| `threads` | INTEGER, default 0 | OpenMP threads; `0` follows DuckDB's thread count. |
+| `with_replacement` | BOOLEAN, default `false` | `true` draws multinomially (a cell may exceed its input count); `false` draws without replacement. |
+| `seed` | INTEGER, default `-1` | `-1` uses system entropy; any `seed >= 0` fixes the draw, at any thread count. |
+| `n_iterations` | INTEGER, optional | that many independent draws, told apart by an `iteration` column (0-based) the output gains when this is given. Iteration 0 is the draw a call without `n_iterations` makes. |
+| `threads` | INTEGER, default 0 | threads to draw on, one sample at a time; `0` follows DuckDB's thread count. The draw does not depend on it. |
 
 The parameter is `depth` rather than the `subsample_depth` used elsewhere on this page: the function name already supplies that context, so `subsample_depth` would be redundant here.
 
-**Output schema:** `(sample_id, feature_id, value DOUBLE)`. **Both** id columns mirror their input types (BIGINT/UUID preserved, everything else VARCHAR — see [Sample identifier types](#sample-identifier-types)), so a rarefied table still joins to typed metadata and taxonomy exactly as its input did.
+**Output schema:** `(sample_id, feature_id, value DOUBLE)`, after `iteration INTEGER` when `n_iterations` is given. **Both** id columns mirror their input types (BIGINT/UUID preserved, everything else VARCHAR — see [Sample identifier types](#sample-identifier-types)), so a rarefied table still joins to typed metadata and taxonomy exactly as its input did.
 
 **Behavior:**
 
 - **Every surviving sample comes out at exactly `depth`.** That is the point: without it, sequencing depth acts as a covariate, and unweighted UniFrac in particular is strongly depth-sensitive.
 - **Samples whose total count is below `depth` are DROPPED** (never padded or partially filled), matching `subsample_depth` on the other functions. Features left with no nonzero count anywhere are dropped too, preserving the sparse-storage invariant. Check what you lost before trusting the result: compare `count(DISTINCT sample_id)` against the input.
 - **If no sample reaches `depth`, that is an error**, not an empty table — an empty result reads too easily as a successful analysis of nothing.
-- **Reproducibility:** a seeded draw reproduces per thread count, not across thread counts — see [the caveat above](#subsample-thread-count). Fix `threads := N` alongside the seed if the rarefied table has to be reproducible elsewhere.
-- **Rarefy once, upstream.** Storing the result (as in the example) is preferable to calling this inline in several queries: each call is a fresh draw unless you pin both `seed` and `threads`.
+- **The draw.** Without replacement, a sample's draw is multivariate hypergeometric, taken one feature at a time in feature-id order (each feature's count, given the features before it, is hypergeometric: Stadlober's ratio-of-uniforms sampler, or one item at a time for small draws), so it costs time in the sample's number of features, not its depth. With replacement, each of the `depth` reads is a uniform pick among the sample's reads.
+- **Reproducibility:** each sample draws from a generator (`std::mt19937_64`, whose sequence the C++ standard fixes) seeded from `seed` and the sample's id alone. So a seed gives the same table at any thread count, a sample's draws do not change when other samples are added or removed, and row order does not matter. Unlike [`subsample_depth`](#subsample-thread-count) on the other functions, which goes through libssu, this draw is not tied to the thread count. The samplers use only `log` and `sqrt` from the platform's math library, so a seed gives the same draws on every platform unless two libraries round one of those differently right at an acceptance threshold.
+- **Counts are whole.** A fractional count is truncated (2.9 counts as 2), as biom-format and libssu do, and duplicate `(sample_id, feature_id)` rows are summed. A negative or infinite count is an error naming its cell.
+- **Rarefy once, upstream.** Storing the result (as in the example) is preferable to calling this inline in several queries: each call is a fresh draw unless you pin `seed`. For an average over draws (alpha diversity, say), use `n_iterations` and group by `iteration`.
 
 ---
 
