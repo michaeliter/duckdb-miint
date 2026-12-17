@@ -174,6 +174,7 @@ progressive_pcoa_from_unifrac
 qc_version
 rarefy_feature_table
 read_biom
+read_biom_ids
 read_ena
 read_ena_attributes
 read_ena_sequences

@@ -16,18 +16,25 @@ public:
 	struct Data : public TableFunctionData {
 		std::vector<std::string> biom_paths;
 		bool include_filepath;
+		bool include_index;
 
 		std::vector<std::string> names;
 		std::vector<LogicalType> types;
 		std::vector<miint::BIOMTableField> fields;
 
-		explicit Data(const std::vector<std::string> &paths, bool include_fp)
-		    : biom_paths(paths), include_filepath(include_fp), names({"sample_id", "feature_id", "value"}),
-		      types({LogicalType::VARCHAR,  // sample_id
-		             LogicalType::VARCHAR,  // feature_id
-		             LogicalType::DOUBLE}), // value
+		Data(const std::vector<std::string> &paths, bool include_fp, bool include_idx)
+		    : biom_paths(paths), include_filepath(include_fp), include_index(include_idx),
+		      names({"sample_id", "feature_id", "value"}), types({LogicalType::VARCHAR,  // sample_id
+		                                                          LogicalType::VARCHAR,  // feature_id
+		                                                          LogicalType::DOUBLE}), // value
 		      fields(
 		          {miint::BIOMTableField::SAMPLE_ID, miint::BIOMTableField::FEATURE_ID, miint::BIOMTableField::VALUE}) {
+			if (include_index) {
+				names.emplace_back("sample_index");
+				types.emplace_back(LogicalType::INTEGER);
+				names.emplace_back("feature_index");
+				types.emplace_back(LogicalType::INTEGER);
+			}
 			if (include_filepath) {
 				names.emplace_back("filepath");
 				types.emplace_back(LogicalType::VARCHAR);
@@ -109,6 +116,9 @@ public:
 	static void SetResultVectorDouble(Vector &result_vector, const miint::BIOMTableField &field,
 	                                  const miint::BIOMTable &record, size_t current_row, size_t n_rows);
 	static void SetResultVectorFilepath(Vector &result_vector, const std::string &filepath, size_t num_records);
+
+	static void SetResultVectorIndex(Vector &result_vector, const std::vector<size_t> &indices, size_t current_row,
+	                                 size_t n_rows);
 
 	static TableFunction GetFunction();
 	static void Register(ExtensionLoader &loader);

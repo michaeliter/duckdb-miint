@@ -81,3 +81,48 @@ statement error
 SELECT * FROM read_biom('data/biom/notbiom_member.qza');
 ----
 read_biom: 'data/biom/notbiom_member.qza' holds a data/feature-table.biom that is not BIOM
+
+# ── include_index and read_biom_ids: positions in the file's id lists, which keep the file's order and the
+#    ids of empty samples and features (empties.biom: samples S9 S1 Sempty S5, features zeta alpha mid) ──
+foreach file data/biom/empties.biom data/biom/empties.json.biom
+
+query TIT
+SELECT * FROM read_biom_ids('${file}');
+----
+sample	0	S9
+sample	1	S1
+sample	2	Sempty
+sample	3	S5
+observation	0	zeta
+observation	1	alpha
+observation	2	mid
+
+query TTRII
+SELECT sample_id, feature_id, value, sample_index, feature_index FROM read_biom('${file}', include_index := true) ORDER BY sample_index, feature_index;
+----
+S9	mid	5.0	0	2
+S1	zeta	3.0	1	0
+S1	mid	2.0	1	2
+S5	zeta	1.0	3	0
+
+endloop
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM read_biom('data/biom/test.biom', include_index := true, include_filepath := true));
+----
+sample_id,feature_id,value,sample_index,feature_index,filepath
+
+query I
+SELECT count(*) FROM read_biom_ids('data/biom/test.qza');
+----
+11
+
+statement error
+SELECT * FROM read_biom_ids('data/biom/missing.biom');
+----
+File not found: data/biom/missing.biom
+
+statement error
+SELECT * FROM read_biom('data/biom/test.biom', include_index := NULL);
+----
+read_biom: include_index cannot be NULL

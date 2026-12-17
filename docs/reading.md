@@ -1030,6 +1030,7 @@ SELECT * FROM 'observations.biom';
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
+- `include_index` (BOOLEAN, optional, default false): Add `sample_index` and `feature_index`, each cell's 0-based positions in its file's sample and feature id lists (as [`read_biom_ids`](#biom-ids) gives them)
 
 **Output schema:**
 
@@ -1038,6 +1039,7 @@ SELECT * FROM 'observations.biom';
 | `sample_id` | VARCHAR | Sample identifier |
 | `feature_id` | VARCHAR | Feature/OGU/OTU/ASV identifier |
 | `value` | DOUBLE | Abundance/count value |
+| `sample_index`, `feature_index` | INTEGER, optional | Positions in the file's id lists when include_index=true |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
 **Behavior:**
@@ -1286,6 +1288,19 @@ GROUP BY filepath;
     - Other tools following the jplace specification
 
 **Implementation note:** `read_jplace` is implemented as a DuckDB macro using `read_json` with JSON path extraction.
+
+<a name="biom-ids"></a>
+**`read_biom_ids(path)`** lists one BIOM table's ids in its file's order: every sample, then every feature, empty ones included, which a long-form read cannot show. With `read_biom(path, include_index := true)` it rebuilds the table exactly as stored, ids, order and empty rows and columns alike. It reads the same formats as `read_biom` (HDF5, JSON, `.qza`), one file at a time.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `axis` | VARCHAR | `'sample'` or `'observation'` |
+| `position` | INTEGER | 0-based position in that axis's id list |
+| `id` | VARCHAR | the id |
+
+```sql
+SELECT id FROM read_biom_ids('table.biom') WHERE axis = 'sample' ORDER BY position;
+```
 
 ### Newick
 

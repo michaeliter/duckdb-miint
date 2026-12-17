@@ -7,6 +7,7 @@
 #include "duckdb.h"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
@@ -140,8 +141,17 @@ unique_ptr<FunctionData> ReadBIOMTableFunction::Bind(ClientContext &context, Tab
 	}
 
 	bool include_filepath = ParseIncludeFilepathParameter(input.named_parameters);
+	bool include_index = false;
+	for (const auto &kv : input.named_parameters) {
+		if (StringUtil::Lower(kv.first.GetIdentifierName()) == "include_index") {
+			if (kv.second.IsNull()) {
+				throw BinderException("read_biom: include_index cannot be NULL");
+			}
+			include_index = kv.second.GetValue<bool>();
+		}
+	}
 
-	auto data = duckdb::make_uniq<Data>(biom_paths, include_filepath);
+	auto data = duckdb::make_uniq<Data>(biom_paths, include_filepath, include_index);
 
 	for (auto &name : data->names) {
 		names.emplace_back(name);
@@ -214,6 +224,14 @@ void ReadBIOMTableFunction::SetResultVectorDouble(Vector &result_vector, const m
 	}
 }
 
+void ReadBIOMTableFunction::SetResultVectorIndex(Vector &result_vector, const std::vector<size_t> &indices,
+                                                 size_t current_row, size_t n_rows) {
+	auto result_data = FlatVector::GetDataMutable<int32_t>(result_vector);
+	for (size_t i = 0; i < n_rows; i++) {
+		result_data[i] = static_cast<int32_t>(indices[current_row + i]);
+	}
+}
+
 void ReadBIOMTableFunction::SetResultVectorFilepath(Vector &result_vector, const std::string &filepath,
                                                     size_t num_records) {
 	result_vector.SetVectorType(VectorType::CONSTANT_VECTOR);
@@ -248,8 +266,14 @@ void ReadBIOMTableFunction::Execute(ClientContext &context, TableFunctionInput &
 		SetResultVector(result_vector, field, local_state.table, local_state.current_row, n_rows);
 	}
 
+	idx_t col = bind_data.fields.size();
+	if (bind_data.include_index) {
+		SetResultVectorIndex(output.data[col++], local_state.table.COOSampleIndices(), local_state.current_row, n_rows);
+		SetResultVectorIndex(output.data[col++], local_state.table.COOFeatureIndices(), local_state.current_row,
+		                     n_rows);
+	}
 	if (bind_data.include_filepath) {
-		auto &result_vector = output.data[bind_data.fields.size()];
+		auto &result_vector = output.data[col];
 		SetResultVectorFilepath(result_vector, local_state.path, n_rows);
 	}
 
@@ -260,11 +284,81 @@ void ReadBIOMTableFunction::Execute(ClientContext &context, TableFunctionInput &
 TableFunction ReadBIOMTableFunction::GetFunction() {
 	auto tf = TableFunction("read_biom", {LogicalType::ANY}, Execute, Bind, InitGlobal);
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "include_index", LogicalType::BOOLEAN);
 	tf.init_local = InitLocal;
 	return tf;
 }
 
+namespace {
+
+// read_biom_ids(path): every id of one BIOM table in its file's order, both axes, empty ones included --
+// what read_biom's include_index positions refer to
+struct BIOMIdsData : public TableFunctionData {
+	std::string path;
+};
+
+struct BIOMIdsState : public GlobalTableFunctionState {
+	std::vector<std::string> sample_ids;
+	std::vector<std::string> feature_ids;
+	size_t cursor = 0; // over samples, then features
+};
+
+unique_ptr<FunctionData> BIOMIdsBind(ClientContext &context, TableFunctionBindInput &input,
+                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs[0].IsNull()) {
+		throw InvalidInputException("read_biom_ids: path cannot be NULL");
+	}
+	auto data = make_uniq<BIOMIdsData>();
+	data->path = input.inputs[0].ToString();
+	auto &fs = FileSystem::GetFileSystem(context);
+	if (!miint::RemoteFileHelper::IsRemotePath(data->path) && !fs.FileExists(data->path)) {
+		throw IOException("File not found: " + data->path);
+	}
+	names.emplace_back("axis");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("position");
+	return_types.emplace_back(LogicalType::INTEGER);
+	names.emplace_back("id");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	return std::move(data);
+}
+
+unique_ptr<GlobalTableFunctionState> BIOMIdsInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &data = input.bind_data->Cast<BIOMIdsData>();
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto resolved = miint::RemoteFileHelper::ResolveAllToLocal(fs, context, {data.path});
+	auto table = ReadBIOMTableFunction::ReadBIOMFile(data.path, resolved.Files()[0].local_path);
+	auto state = make_uniq<BIOMIdsState>();
+	state->sample_ids = table.SampleIDs();
+	state->feature_ids = table.FeatureIDs();
+	return std::move(state);
+}
+
+void BIOMIdsExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<BIOMIdsState>();
+	const size_t n_samples = state.sample_ids.size();
+	const size_t total = n_samples + state.feature_ids.size();
+	const size_t n = std::min<size_t>(STANDARD_VECTOR_SIZE, total - state.cursor);
+	auto axis = FlatVector::GetDataMutable<string_t>(output.data[0]);
+	auto position = FlatVector::GetDataMutable<int32_t>(output.data[1]);
+	auto id = FlatVector::GetDataMutable<string_t>(output.data[2]);
+	for (size_t i = 0; i < n; ++i) {
+		const size_t k = state.cursor + i;
+		const bool sample = k < n_samples;
+		axis[i] = string_t(sample ? "sample" : "observation");
+		position[i] = static_cast<int32_t>(sample ? k : k - n_samples);
+		id[i] =
+		    StringVector::AddString(output.data[2], sample ? state.sample_ids[k] : state.feature_ids[k - n_samples]);
+	}
+	state.cursor += n;
+	output.SetChildCardinality(n);
+}
+
+} // namespace
+
 void ReadBIOMTableFunction::Register(ExtensionLoader &loader) {
 	loader.RegisterFunction(GetFunction());
+	loader.RegisterFunction(
+	    TableFunction("read_biom_ids", {LogicalType::VARCHAR}, BIOMIdsExecute, BIOMIdsBind, BIOMIdsInit));
 }
 }; // namespace duckdb
