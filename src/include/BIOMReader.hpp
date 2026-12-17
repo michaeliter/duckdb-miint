@@ -4,6 +4,7 @@
 #include <string>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include "BIOMTable.hpp"
 #include <hdf5.h>
 
@@ -90,6 +91,8 @@ public:
 	explicit BIOMReader(const std::string &path1);
 	~BIOMReader();
 	BIOMTable read() const;
+	//! The sample ids, then the feature ids, in the file's order, without reading the matrix
+	std::pair<std::vector<std::string>, std::vector<std::string>> ReadIds() const;
 	//! A BIOM 2.x HDF5 file held in memory (a .qza's member, say). Throws std::invalid_argument when the bytes
 	//! are HDF5 but not BIOM, and std::runtime_error naming the HDF5 call that failed otherwise. Take a
 	//! Hdf5FailureRecorder around the call, as for the path constructor.

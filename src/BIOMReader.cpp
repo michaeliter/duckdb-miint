@@ -180,6 +180,10 @@ BIOMTable BIOMReader::read() const {
 	return BIOMTable(ds_indices, ds_indptr, ds_data, ds_obs_ids, ds_samp_ids);
 }
 
+std::pair<std::vector<std::string>, std::vector<std::string>> BIOMReader::ReadIds() const {
+	return {BIOMTable::load_dataset_1D_str(ds_samp_ids), BIOMTable::load_dataset_1D_str(ds_obs_ids)};
+}
+
 // Whether an open HDF5 file's root carries BIOM's format-version, two integers, the first 2. Throws
 // std::runtime_error naming the HDF5 call that failed. Looking the attribute up by name, rather than walking
 // the root's attributes, leaves no other failure for a Hdf5FailureRecorder to mistake for the cause of a

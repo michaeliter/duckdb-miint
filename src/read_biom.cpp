@@ -4,6 +4,7 @@
 #include "zip_utils.hpp"
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
+#include <tuple>
 #include "duckdb.h"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -41,7 +42,7 @@ std::string ReadLocalFile(const std::string &path, const std::string &local_path
 // The HDF5 BIOM in a file or in memory; the recorder holds the HDF5 mutex, and a reader's destructor closes
 // HDF5 handles, so the reading happens inside the recorder's scope
 template <class Read>
-miint::BIOMTable ReadHdf5(const std::string &path, Read read) {
+auto ReadHdf5(const std::string &path, Read read) -> decltype(read()) {
 	miint::Hdf5FailureRecorder hdf5_failure;
 	try {
 		return read();
@@ -333,10 +334,22 @@ unique_ptr<GlobalTableFunctionState> BIOMIdsInit(ClientContext &context, TableFu
 	auto &data = input.bind_data->Cast<BIOMIdsData>();
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto resolved = miint::RemoteFileHelper::ResolveAllToLocal(fs, context, {data.path});
-	auto table = ReadBIOMTableFunction::ReadBIOMFile(data.path, resolved.Files()[0].local_path);
+	const auto &local_path = resolved.Files()[0].local_path;
 	auto state = make_uniq<BIOMIdsState>();
-	state->sample_ids = table.SampleIDs();
-	state->feature_ids = table.FeatureIDs();
+	const auto container = miint::SniffBIOMContainer(ReadLocalFile(data.path, local_path, 64));
+	if (container == miint::BIOMContainer::JSON || container == miint::BIOMContainer::ZIP) {
+		auto table = ReadBIOMTableFunction::ReadBIOMFile(data.path, local_path);
+		state->sample_ids = table.SampleIDs();
+		state->feature_ids = table.FeatureIDs();
+	} else {
+		// HDF5: the id datasets alone, not the matrix
+		std::tie(state->sample_ids, state->feature_ids) = ReadHdf5(data.path, [&]() {
+			if (!miint::BIOMReader::IsBIOM(local_path)) {
+				throw IOException("File is not a BIOM file: " + data.path);
+			}
+			return miint::BIOMReader(local_path).ReadIds();
+		});
+	}
 	return std::move(state);
 }
 
