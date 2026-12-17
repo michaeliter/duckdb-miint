@@ -1,5 +1,7 @@
 #include "read_biom.hpp"
 #include "BIOMReader.hpp"
+#include "biom_formats.hpp"
+#include "zip_utils.hpp"
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
 #include "duckdb.h"
@@ -12,7 +14,87 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "miint_named_parameter.hpp"
 
+#include <fstream>
+#include <sstream>
+
 namespace duckdb {
+
+namespace {
+
+std::string ReadLocalFile(const std::string &path, const std::string &local_path, std::streamsize limit = -1) {
+	std::ifstream in(local_path, std::ios::binary);
+	if (!in) {
+		throw IOException("read_biom: cannot open '%s'", path);
+	}
+	if (limit >= 0) {
+		std::string head(static_cast<size_t>(limit), '\0');
+		in.read(&head[0], limit);
+		head.resize(static_cast<size_t>(in.gcount()));
+		return head;
+	}
+	std::ostringstream out;
+	out << in.rdbuf();
+	return out.str();
+}
+
+// The HDF5 BIOM in a file or in memory; the recorder holds the HDF5 mutex, and a reader's destructor closes
+// HDF5 handles, so the reading happens inside the recorder's scope
+template <class Read>
+miint::BIOMTable ReadHdf5(const std::string &path, Read read) {
+	miint::Hdf5FailureRecorder hdf5_failure;
+	try {
+		return read();
+	} catch (const std::bad_alloc &) {
+		throw;
+	} catch (const IOException &) {
+		throw;
+	} catch (const std::exception &e) {
+		throw IOException("read_biom: cannot read '%s': %s", path, hdf5_failure.Explain(e.what()));
+	}
+}
+
+miint::BIOMTable ParseJson(const std::string &path, const std::string &text) {
+	try {
+		return miint::ParseBIOMJson(text);
+	} catch (const std::invalid_argument &e) {
+		throw IOException("read_biom: cannot read '%s': %s", path, e.what());
+	}
+}
+
+} // namespace
+
+miint::BIOMTable ReadBIOMTableFunction::ReadBIOMFile(const std::string &path, const std::string &local_path) {
+	switch (miint::SniffBIOMContainer(ReadLocalFile(path, local_path, 8))) {
+	case miint::BIOMContainer::HDF5:
+		return ReadHdf5(path, [&]() {
+			if (!miint::BIOMReader::IsBIOM(local_path)) {
+				throw IOException("File is not a BIOM file: " + path);
+			}
+			return miint::BIOMReader(local_path).read();
+		});
+	case miint::BIOMContainer::JSON:
+		return ParseJson(path, ReadLocalFile(path, local_path));
+	case miint::BIOMContainer::ZIP: {
+		// a QIIME 2 artifact: <uuid>/data/feature-table.biom, HDF5 (BIOMV210) or JSON (BIOMV100)
+		std::string member;
+		try {
+			member = miint::ExtractFromZip(ReadLocalFile(path, local_path), "/data/feature-table.biom");
+		} catch (const std::runtime_error &) {
+			throw IOException("read_biom: '%s' is a zip archive without a data/feature-table.biom", path);
+		}
+		switch (miint::SniffBIOMContainer(member.substr(0, 8))) {
+		case miint::BIOMContainer::HDF5:
+			return ReadHdf5(path, [&]() { return miint::BIOMReader::ReadImage(member); });
+		case miint::BIOMContainer::JSON:
+			return ParseJson(path, member);
+		default:
+			throw IOException("read_biom: '%s' holds a data/feature-table.biom that is not BIOM", path);
+		}
+	}
+	default:
+		throw IOException("File is not a BIOM file: " + path);
+	}
+}
 
 unique_ptr<FunctionData> ReadBIOMTableFunction::Bind(ClientContext &context, TableFunctionBindInput &input,
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {

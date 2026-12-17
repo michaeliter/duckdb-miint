@@ -2,6 +2,7 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include <cstring>
+#include <stdexcept>
 
 namespace miint {
 
@@ -69,28 +70,32 @@ BIOMReader::BIOMReader(const std::string &path) {
 		throw std::runtime_error(std::string("cannot stat the file: ") + std::strerror(stat_errno));
 	}
 
-	htri_t is_hdf5 = -1;
-	hid_t file_id = -1;
+	// Check if file is actually HDF5
+	const htri_t is_hdf5 = H5Fis_hdf5(path.c_str());
+	if (is_hdf5 < 0) {
+		throw std::runtime_error("H5Fis_hdf5 failed");
+	}
+	if (is_hdf5 == 0) {
+		throw std::runtime_error("not an HDF5 file");
+	}
+
+	// Open file with C API
+	const hid_t file_id = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file_id < 0) {
+		throw std::runtime_error("H5Fopen failed");
+	}
+	OpenDatasets(file_id);
+}
+
+BIOMReader::BIOMReader(hid_t file_id) {
+	OpenDatasets(file_id);
+}
+
+void BIOMReader::OpenDatasets(hid_t file_id) {
 	hid_t ds_indices_id = -1, ds_indptr_id = -1, ds_data_id = -1;
 	hid_t ds_samp_ids_id = -1, ds_obs_ids_id = -1;
 
 	try {
-		// Check if file is actually HDF5
-		is_hdf5 = H5Fis_hdf5(path.c_str());
-		if (is_hdf5 < 0) {
-			throw std::runtime_error("H5Fis_hdf5 failed");
-		}
-		if (is_hdf5 == 0) {
-			throw std::runtime_error("not an HDF5 file");
-		}
-
-		// Open file with C API
-		file_id = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-
-		if (file_id < 0) {
-			throw std::runtime_error("H5Fopen failed");
-		}
-
 		ds_indices_id = H5Dopen2(file_id, SAMPLE_INDICES, H5P_DEFAULT);
 		if (ds_indices_id < 0) {
 			throw std::runtime_error("Failed to open dataset " + std::string(SAMPLE_INDICES));
@@ -175,42 +180,19 @@ BIOMTable BIOMReader::read() const {
 	return BIOMTable(ds_indices, ds_indptr, ds_data, ds_obs_ids, ds_samp_ids);
 }
 
-bool BIOMReader::IsBIOM(const std::string &path) {
+// Whether an open HDF5 file's root carries BIOM's format-version, two integers, the first 2. Throws
+// std::runtime_error naming the HDF5 call that failed. Looking the attribute up by name, rather than walking
+// the root's attributes, leaves no other failure for a Hdf5FailureRecorder to mistake for the cause of a
+// later one.
+static bool HasBIOMFormatVersion(hid_t file_id) {
 	const char *target = "format-version";
-
-	htri_t is_hdf5 = -1;
-	hid_t file_id = -1;
-	hid_t attr_id = -1;
-
-	struct stat st;
-	if (stat(path.c_str(), &st) != 0) {
-		return false;
-	}
-
-	// A file HDF5 cannot open is an error, not a file that is not BIOM, so its reason reaches the user
-	is_hdf5 = H5Fis_hdf5(path.c_str());
-	if (is_hdf5 < 0) {
-		throw std::runtime_error("H5Fis_hdf5 failed");
-	}
-	if (is_hdf5 == 0) {
-		return false;
-	}
-
-	file_id = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-	if (file_id < 0) {
-		throw std::runtime_error("H5Fopen failed");
-	}
-
-	// From here every HDF5 failure is the file's, except a format-version that is not two integers, which
-	// makes the file not BIOM. Looking the attribute up by name, rather than walking the root's attributes,
-	// leaves no other failure for a Hdf5FailureRecorder to mistake for the cause of a later one.
 	bool valid = false;
 	const char *failed_call = nullptr;
 	htri_t has_version = H5Aexists_by_name(file_id, "/", target, H5P_DEFAULT);
 	if (has_version < 0) {
 		failed_call = "H5Aexists_by_name failed";
 	} else if (has_version > 0) {
-		attr_id = H5Aopen_by_name(file_id, "/", target, H5P_DEFAULT, H5P_DEFAULT);
+		hid_t attr_id = H5Aopen_by_name(file_id, "/", target, H5P_DEFAULT, H5P_DEFAULT);
 		if (attr_id < 0) {
 			failed_call = "H5Aopen_by_name failed";
 		} else {
@@ -227,13 +209,70 @@ bool BIOMReader::IsBIOM(const std::string &path) {
 			H5Aclose(attr_id);
 		}
 	}
-
-	// Clean up
-	H5Fclose(file_id);
 	if (failed_call) {
 		throw std::runtime_error(failed_call);
 	}
-
 	return valid;
+}
+
+bool BIOMReader::IsBIOM(const std::string &path) {
+	struct stat st;
+	if (stat(path.c_str(), &st) != 0) {
+		return false;
+	}
+
+	// A file HDF5 cannot open is an error, not a file that is not BIOM, so its reason reaches the user
+	const htri_t is_hdf5 = H5Fis_hdf5(path.c_str());
+	if (is_hdf5 < 0) {
+		throw std::runtime_error("H5Fis_hdf5 failed");
+	}
+	if (is_hdf5 == 0) {
+		return false;
+	}
+
+	const hid_t file_id = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+	if (file_id < 0) {
+		throw std::runtime_error("H5Fopen failed");
+	}
+	bool valid = false;
+	try {
+		valid = HasBIOMFormatVersion(file_id);
+	} catch (...) {
+		H5Fclose(file_id);
+		throw;
+	}
+	H5Fclose(file_id);
+	return valid;
+}
+
+BIOMTable BIOMReader::ReadImage(const std::string &bytes) {
+	// The core driver serves the file from memory; H5Pset_file_image copies `bytes` into it
+	const hid_t fapl = H5Pcreate(H5P_FILE_ACCESS);
+	if (fapl < 0) {
+		throw std::runtime_error("H5Pcreate failed");
+	}
+	if (H5Pset_fapl_core(fapl, 1 << 16, false) < 0 ||
+	    H5Pset_file_image(fapl, const_cast<char *>(bytes.data()), bytes.size()) < 0) {
+		H5Pclose(fapl);
+		throw std::runtime_error("H5Pset_file_image failed");
+	}
+	const hid_t file_id = H5Fopen("biom-image", H5F_ACC_RDONLY, fapl);
+	H5Pclose(fapl);
+	if (file_id < 0) {
+		throw std::runtime_error("H5Fopen failed");
+	}
+	bool valid = false;
+	try {
+		valid = HasBIOMFormatVersion(file_id);
+	} catch (...) {
+		H5Fclose(file_id);
+		throw;
+	}
+	if (!valid) {
+		H5Fclose(file_id);
+		throw std::invalid_argument("an HDF5 file without BIOM's format-version");
+	}
+	const BIOMReader reader(file_id); // takes the file
+	return reader.read();
 }
 } // namespace miint

@@ -58,6 +58,10 @@ public:
 		}
 	};
 
+	//! The table in a BIOM 2.x HDF5 file, a BIOM 1.0 JSON file, or a QIIME 2 .qza holding either as
+	//! data/feature-table.biom. `path` is the name the user gave (for errors); `local_path` the file read.
+	static miint::BIOMTable ReadBIOMFile(const std::string &path, const std::string &local_path);
+
 	struct LocalState : public LocalTableFunctionState {
 		std::string path; // Original path (for include_filepath display)
 		miint::BIOMTable table;
@@ -80,26 +84,7 @@ public:
 				global_state.current_file_idx++;
 			}
 
-			// The recorder holds the HDF5 mutex, and the reader's destructor closes HDF5 handles, so the reader
-			// lives inside the recorder's scope.
-			bool is_biom = false;
-			{
-				miint::Hdf5FailureRecorder hdf5_failure;
-				try {
-					is_biom = miint::BIOMReader::IsBIOM(local_path);
-					if (is_biom) {
-						auto reader = miint::BIOMReader(local_path);
-						table = reader.read();
-					}
-				} catch (const std::bad_alloc &) {
-					throw;
-				} catch (const std::exception &e) {
-					throw IOException("read_biom: cannot read '%s': %s", path, hdf5_failure.Explain(e.what()));
-				}
-			}
-			if (!is_biom) {
-				throw IOException("File is not a BIOM file: " + path);
-			}
+			table = ReadBIOMFile(path, local_path);
 
 			total_rows = table.nnz();
 			current_row = 0;

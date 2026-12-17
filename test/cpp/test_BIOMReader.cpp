@@ -3,6 +3,9 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -206,4 +209,30 @@ TEST_CASE("BIOM IsBIOM takes only a format-version of two integers starting with
 		std::filesystem::remove(path);
 		REQUIRE(is_biom == c.is_biom);
 	}
+}
+
+static std::string ReadBytes(const char *path) {
+	std::ifstream in(path, std::ios::binary);
+	return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+TEST_CASE("BIOM from an in-memory image is the file's table", "[BIOMReader]") {
+	miint::BIOMTable from_file, from_image;
+	{
+		miint::Hdf5FailureRecorder recorder;
+		from_file = miint::BIOMReader("data/biom/test.biom").read();
+		from_image = miint::BIOMReader::ReadImage(ReadBytes("data/biom/test.biom"));
+	}
+	REQUIRE(from_image.nnz() == from_file.nnz());
+	REQUIRE(from_image.COOValues() == from_file.COOValues());
+	REQUIRE(from_image.COOSampleIndices() == from_file.COOSampleIndices());
+	REQUIRE(from_image.COOFeatureIndices() == from_file.COOFeatureIndices());
+	REQUIRE(from_image.SampleIDs() == from_file.SampleIDs());
+	REQUIRE(from_image.FeatureIDs() == from_file.FeatureIDs());
+}
+
+TEST_CASE("BIOM image that is HDF5 but not BIOM is refused", "[BIOMReader]") {
+	miint::Hdf5FailureRecorder recorder;
+	REQUIRE_THROWS_AS(miint::BIOMReader::ReadImage(ReadBytes("data/biom/notbiom.h5")), std::invalid_argument);
+	REQUIRE_THROWS_AS(miint::BIOMReader::ReadImage("not hdf5 at all"), std::runtime_error);
 }

@@ -82,10 +82,18 @@ private:
 	hid_t ds_samp_ids;
 	hid_t ds_obs_ids;
 
+	//! Takes `file_id` (closing it if a dataset cannot be opened)
+	explicit BIOMReader(hid_t file_id);
+	void OpenDatasets(hid_t file_id);
+
 public:
 	explicit BIOMReader(const std::string &path1);
 	~BIOMReader();
 	BIOMTable read() const;
+	//! A BIOM 2.x HDF5 file held in memory (a .qza's member, say). Throws std::invalid_argument when the bytes
+	//! are HDF5 but not BIOM, and std::runtime_error naming the HDF5 call that failed otherwise. Take a
+	//! Hdf5FailureRecorder around the call, as for the path constructor.
+	static BIOMTable ReadImage(const std::string &bytes);
 	//! False for a missing file, a file that is not HDF5, and an HDF5 file whose format-version is not two
 	//! values HDF5 reads as integers, the first 2. Throws std::runtime_error naming the HDF5 call that failed
 	//! to open the file or to find its format-version; a Hdf5FailureRecorder covering the call has the reason.

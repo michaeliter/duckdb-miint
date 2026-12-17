@@ -3,6 +3,7 @@
 #include <iostream>
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
+#include "zip_utils.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/types.hpp"
@@ -109,7 +110,16 @@ std::string ReadNewickTableFunction::ReadNewickFile(FileSystem &fs, const std::s
 		return InflateFileHandleToString(*handle, path);
 	}
 
-	return ReadFileHandleToString(*handle);
+	std::string content = ReadFileHandleToString(*handle);
+	// a QIIME 2 Phylogeny artifact: a zip holding <uuid>/data/tree.nwk
+	if (content.compare(0, 4, "PK\x03\x04") == 0) {
+		try {
+			return miint::ExtractFromZip(content, "/data/tree.nwk");
+		} catch (const std::runtime_error &) {
+			throw IOException("read_newick: '%s' is a zip archive without a data/tree.nwk", path);
+		}
+	}
+	return content;
 }
 
 void ReadNewickTableFunction::GetSchema(std::vector<std::string> &names, std::vector<LogicalType> &types,

@@ -23,7 +23,7 @@ endif()
 
 list(APPEND MIINT_DEFINITIONS MIINT_HAS_HDF5)
 list(APPEND MIINT_EXTENSION_SOURCES src/copy_biom.cpp src/BIOMTable.cpp
-     src/BIOMReader.cpp src/read_biom.cpp)
+     src/BIOMReader.cpp src/biom_formats.cpp src/read_biom.cpp)
 list(APPEND MIINT_TEST_SOURCES src/BIOMTable.cpp src/BIOMReader.cpp
      test/cpp/test_BIOMReader.cpp test/cpp/test_BIOMTable.cpp)
 list(APPEND MIINT_LINK_LIBRARIES hdf5::hdf5-static hdf5::hdf5_cpp-static)

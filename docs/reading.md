@@ -1016,7 +1016,7 @@ SELECT * FROM read_mzml('data/mzml/*.mzML', include_filepath=true);
 
 ### BIOM
 
-Read BIOM (Biological Observation Matrix) files with a build that includes [HDF5 support](installation.md#optional-feature-flags).
+Read BIOM (Biological Observation Matrix) files, and the feature tables in QIIME 2 artifacts, with a build that includes [HDF5 support](installation.md#optional-feature-flags).
 
 **Basic example:**
 
@@ -1042,7 +1042,9 @@ SELECT * FROM 'observations.biom';
 
 **Behavior:**
 
-- Reads BIOM format v2.1 files (HDF5-based)
+- Reads BIOM format v2.1 files (HDF5-based) and BIOM 1.0 JSON files (sparse or dense), telling them apart by their first bytes rather than their names
+- Reads a QIIME 2 `FeatureTable` artifact (`.qza`, a zip holding `<uuid>/data/feature-table.biom`, in either format). `include_filepath` names the `.qza`. A zip without that member is refused (`read_biom: '<file>' is a zip archive without a data/feature-table.biom`)
+- A malformed JSON table is refused saying what is wrong (`read_biom: cannot read '<file>': BIOM JSON has no "rows"`)
 - Returns data in sparse COO (coordinate) format: one row per non-zero (sample, feature, value) entry
 - Reads up to 4 files at a time, one thread per file
 - Zero values are not returned (sparse representation)
@@ -1067,6 +1069,10 @@ GROUP BY sample_id;
 
 -- Include source filepath for each record
 SELECT * FROM read_biom('ogu_table.biom', include_filepath=true);
+
+-- A QIIME 2 feature table, or a BIOM 1.0 JSON file
+SELECT * FROM read_biom('table.qza');
+SELECT * FROM read_biom('table.json.biom');
 
 -- Aggregate counts per sample
 SELECT sample_id, SUM(value) as total_count
@@ -1317,6 +1323,7 @@ SELECT * FROM 'tree.nwk';
     - Branch lengths (`:0.123`)
     - Edge identifiers for jplace compatibility (`{0}`, `{1}`, etc.), and the same numbers written `[0]`, `[1]`
 - Supports gzip-compressed files (auto-detected from `.gz` extension)
+- Reads the tree in a QIIME 2 `Phylogeny` artifact (`.qza`, a zip holding `<uuid>/data/tree.nwk`), recognised by its zip signature; a zip without that member is refused (`read_newick: '<file>' is a zip archive without a data/tree.nwk`)
 - Supports stdin input using `-` or `/dev/stdin` (single file only)
 - Returns exactly one row per node in the tree
 - Root node has `parent_index = NULL`

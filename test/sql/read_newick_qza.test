@@ -1,0 +1,20 @@
+# name: test/sql/read_newick_qza.test
+# description: read_newick reads the tree inside a QIIME 2 Phylogeny .qza
+# group: [sql]
+
+require miint
+
+query I
+SELECT count(*) FROM (SELECT * FROM read_newick('data/newick/simple.qza') EXCEPT ALL SELECT * FROM read_newick('data/newick/simple.nwk'));
+----
+0
+
+query I
+SELECT count(*) = (SELECT count(*) FROM read_newick('data/newick/simple.nwk')) FROM read_newick('data/newick/simple.qza');
+----
+true
+
+statement error
+SELECT * FROM read_newick('data/biom/test.qza');
+----
+read_newick: 'data/biom/test.qza' is a zip archive without a data/tree.nwk

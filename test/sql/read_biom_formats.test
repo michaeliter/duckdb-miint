@@ -1,0 +1,56 @@
+# name: test/sql/read_biom_formats.test
+# description: read_biom reads BIOM 1.0 JSON and QIIME 2 .qza archives as it reads BIOM HDF5
+# group: [sql]
+
+require miint
+
+require-env HDF5_AVAILABLE
+
+statement ok
+CREATE TABLE ref AS SELECT * FROM read_biom('data/biom/test.biom');
+
+# ── BIOM 1.0 JSON, sparse and dense: the same cells as the HDF5 file ──
+foreach file data/biom/test.json.biom data/biom/test_dense.json.biom data/biom/test.qza data/biom/test_json.qza
+
+query I
+SELECT count(*) FROM (SELECT * FROM read_biom('${file}') EXCEPT ALL SELECT * FROM ref);
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM ref EXCEPT ALL SELECT * FROM read_biom('${file}'));
+----
+0
+
+endloop
+
+# include_filepath names the file read, not the member inside the archive
+query T
+SELECT DISTINCT filepath FROM read_biom('data/biom/test.qza', include_filepath := true);
+----
+data/biom/test.qza
+
+# a list mixing the formats
+query I
+SELECT count(*) FROM read_biom(['data/biom/test.biom', 'data/biom/test.json.biom', 'data/biom/test.qza']);
+----
+45
+
+# ── errors ──
+statement error
+SELECT * FROM read_biom('data/biom/no_table.qza');
+----
+read_biom: 'data/biom/no_table.qza' is a zip archive without a data/feature-table.biom
+
+statement error
+SELECT * FROM read_biom('data/newick/simple.nwk');
+----
+File is not a BIOM file: data/newick/simple.nwk
+
+statement ok
+COPY (SELECT '{"id": "x", "format": "Biological Observation Matrix 1.0.0", "shape": [1, 1]}' AS j) TO '__TEST_DIR__/broken.biom' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT * FROM read_biom('__TEST_DIR__/broken.biom');
+----
+<REGEX>:IO Error: read_biom: cannot read '.*broken\.biom': BIOM JSON has no "rows".*
