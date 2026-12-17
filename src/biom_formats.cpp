@@ -156,4 +156,88 @@ BIOMTable ParseBIOMJson(const std::string &text) {
 	return BIOMTable(feature_index, sample_index, values, std::move(features), std::move(samples));
 }
 
+namespace {
+
+// A JSON scalar as metadata text; false for an object, an array or a null
+bool ScalarText(yj::yyjson_val *value, std::string &out) {
+	if (yj::yyjson_is_str(value)) {
+		out.assign(yj::yyjson_get_str(value), yj::yyjson_get_len(value));
+	} else if (yj::yyjson_is_bool(value)) {
+		out = yj::yyjson_get_bool(value) ? "true" : "false";
+	} else if (yj::yyjson_is_uint(value)) {
+		out = std::to_string(yj::yyjson_get_uint(value));
+	} else if (yj::yyjson_is_sint(value)) {
+		out = std::to_string(yj::yyjson_get_sint(value));
+	} else if (yj::yyjson_is_real(value)) {
+		out = BIOMMetadataReal(yj::yyjson_get_real(value));
+	} else {
+		return false;
+	}
+	return true;
+}
+
+// A JSON value written out, for an object (or an array inside a list)
+std::string JsonText(yj::yyjson_val *value) {
+	size_t length = 0;
+	std::unique_ptr<char, decltype(&free)> text(yj::yyjson_val_write(value, 0, &length), &free);
+	return text ? std::string(text.get(), length) : std::string();
+}
+
+} // namespace
+
+BIOMMetadata ParseBIOMJsonMetadata(const std::string &text, bool observation) {
+	std::unique_ptr<yj::yyjson_doc, decltype(&yj::yyjson_doc_free)> doc(
+	    yj::yyjson_read(text.data() + SkipBOM(text), text.size() - SkipBOM(text), 0), &yj::yyjson_doc_free);
+	if (!doc) {
+		throw Malformed("is not valid JSON");
+	}
+	yj::yyjson_val *root = yj::yyjson_doc_get_root(doc.get());
+	if (!yj::yyjson_is_obj(root)) {
+		throw Malformed("is not an object");
+	}
+	const char *axis = observation ? "rows" : "columns";
+	BIOMMetadata out;
+	out.ids = Ids(root, axis);
+	yj::yyjson_arr_iter entries = yj::yyjson_arr_iter_with(Member(root, axis));
+	size_t position = 0;
+	for (yj::yyjson_val *entry; (entry = yj::yyjson_arr_iter_next(&entries)); ++position) {
+		yj::yyjson_val *metadata = yj::yyjson_obj_get(entry, "metadata");
+		if (!metadata || yj::yyjson_is_null(metadata)) {
+			continue;
+		}
+		if (!yj::yyjson_is_obj(metadata)) {
+			throw Malformed(std::string("\"") + axis + "\" entry " + std::to_string(position) +
+			                " has \"metadata\" that is not an object");
+		}
+		yj::yyjson_obj_iter keys = yj::yyjson_obj_iter_with(metadata);
+		while (yj::yyjson_val *key = yj::yyjson_obj_iter_next(&keys)) {
+			yj::yyjson_val *value = yj::yyjson_obj_iter_get_val(key);
+			BIOMMetadataEntry e {position, std::string(yj::yyjson_get_str(key), yj::yyjson_get_len(key)), false, {}};
+			std::string item;
+			if (yj::yyjson_is_arr(value)) {
+				yj::yyjson_arr_iter items = yj::yyjson_arr_iter_with(value);
+				while (yj::yyjson_val *v = yj::yyjson_arr_iter_next(&items)) {
+					if (ScalarText(v, item)) {
+						if (!item.empty()) {
+							e.value.push_back(item);
+						}
+					} else if (!yj::yyjson_is_null(v)) {
+						e.value.push_back(JsonText(v));
+					}
+				}
+				e.is_null = e.value.empty();
+			} else if (ScalarText(value, item)) {
+				e.value.push_back(item);
+			} else if (yj::yyjson_is_null(value)) {
+				e.is_null = true;
+			} else {
+				e.value.push_back(JsonText(value));
+			}
+			out.entries.push_back(std::move(e));
+		}
+	}
+	out.Sort();
+	return out;
+}
+
 } // namespace miint

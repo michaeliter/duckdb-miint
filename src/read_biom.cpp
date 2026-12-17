@@ -23,10 +23,11 @@ namespace duckdb {
 
 namespace {
 
-std::string ReadLocalFile(const std::string &path, const std::string &local_path, std::streamsize limit = -1) {
+std::string ReadLocalFile(const char *fn, const std::string &path, const std::string &local_path,
+                          std::streamsize limit = -1) {
 	std::ifstream in(local_path, std::ios::binary);
 	if (!in) {
-		throw IOException("read_biom: cannot open '%s'", path);
+		throw IOException("%s: cannot open '%s'", fn, path);
 	}
 	if (limit < 0) {
 		in.seekg(0, std::ios::end);
@@ -42,7 +43,7 @@ std::string ReadLocalFile(const std::string &path, const std::string &local_path
 // The HDF5 BIOM in a file or in memory; the recorder holds the HDF5 mutex, and a reader's destructor closes
 // HDF5 handles, so the reading happens inside the recorder's scope
 template <class Read>
-auto ReadHdf5(const std::string &path, Read read) -> decltype(read()) {
+auto ReadHdf5(const char *fn, const std::string &path, Read read) -> decltype(read()) {
 	miint::Hdf5FailureRecorder hdf5_failure;
 	try {
 		return read();
@@ -51,68 +52,79 @@ auto ReadHdf5(const std::string &path, Read read) -> decltype(read()) {
 	} catch (const IOException &) {
 		throw;
 	} catch (const std::exception &e) {
-		throw IOException("read_biom: cannot read '%s': %s", path, hdf5_failure.Explain(e.what()));
+		throw IOException("%s: cannot read '%s': %s", fn, path, hdf5_failure.Explain(e.what()));
 	}
 }
 
-miint::BIOMTable ParseJson(const std::string &path, const std::string &text) {
+template <class Parse>
+auto ReadJson(const char *fn, const std::string &path, Parse parse) -> decltype(parse()) {
 	try {
-		return miint::ParseBIOMJson(text);
+		return parse();
 	} catch (const std::invalid_argument &e) {
-		throw IOException("read_biom: cannot read '%s': %s", path, e.what());
+		throw IOException("%s: cannot read '%s': %s", fn, path, e.what());
 	}
 }
 
-// A QIIME 2 artifact: <uuid>/data/feature-table.biom, HDF5 (BIOMV210) or JSON (BIOMV100)
-miint::BIOMTable ReadQza(const std::string &path, const std::string &local_path) {
-	std::string member;
-	try {
-		member = miint::ExtractFromZip(ReadLocalFile(path, local_path), "/data/feature-table.biom");
-	} catch (const miint::ZipMemberNotFound &) {
-		throw IOException("read_biom: '%s' is a zip archive without a data/feature-table.biom", path);
-	} catch (const std::bad_alloc &) {
-		throw;
-	} catch (const std::exception &e) {
-		// a damaged archive: truncated, a bad checksum, a member size past what can be held
-		throw IOException("read_biom: cannot read '%s': %s", path, e.what());
+// What `fn` reads from the BIOM table in `local_path` (named `path` in errors): `from_file(local_path)` for a
+// BIOM 2.x HDF5 file, `from_image(bytes)` for one held in a QIIME 2 artifact (<uuid>/data/feature-table.biom,
+// HDF5 BIOMV210 or JSON BIOMV100), and `from_json(text)` for BIOM 1.0 JSON, in a file or an artifact
+template <class FromFile, class FromImage, class FromJson>
+auto ReadAnyBIOM(const char *fn, const std::string &path, const std::string &local_path, FromFile from_file,
+                 FromImage from_image, FromJson from_json) -> decltype(from_file(local_path)) {
+	// 64 bytes: room for a byte-order mark and whitespace before a JSON table's '{'
+	switch (miint::SniffBIOMContainer(ReadLocalFile(fn, path, local_path, 64))) {
+	case miint::BIOMContainer::JSON: {
+		const std::string text = ReadLocalFile(fn, path, local_path);
+		return ReadJson(fn, path, [&]() { return from_json(text); });
 	}
-	const auto not_biom = [&]() {
-		return IOException("read_biom: '%s' holds a data/feature-table.biom that is not BIOM", path);
-	};
-	switch (miint::SniffBIOMContainer(member.substr(0, 64))) {
-	case miint::BIOMContainer::HDF5:
-		return ReadHdf5(path, [&]() {
-			try {
-				return miint::BIOMReader::ReadImage(member);
-			} catch (const std::invalid_argument &) {
-				throw not_biom();
-			}
-		});
-	case miint::BIOMContainer::JSON:
-		return ParseJson(path, member);
+	case miint::BIOMContainer::ZIP: {
+		std::string member;
+		try {
+			member = miint::ExtractFromZip(ReadLocalFile(fn, path, local_path), "/data/feature-table.biom");
+		} catch (const miint::ZipMemberNotFound &) {
+			throw IOException("%s: '%s' is a zip archive without a data/feature-table.biom", fn, path);
+		} catch (const std::bad_alloc &) {
+			throw;
+		} catch (const std::exception &e) {
+			// a damaged archive: truncated, a bad checksum, a member size past what can be held
+			throw IOException("%s: cannot read '%s': %s", fn, path, e.what());
+		}
+		const auto not_biom = [&]() {
+			return IOException("%s: '%s' holds a data/feature-table.biom that is not BIOM", fn, path);
+		};
+		switch (miint::SniffBIOMContainer(member.substr(0, 64))) {
+		case miint::BIOMContainer::HDF5:
+			return ReadHdf5(fn, path, [&]() {
+				try {
+					return from_image(member);
+				} catch (const std::invalid_argument &) {
+					throw not_biom();
+				}
+			});
+		case miint::BIOMContainer::JSON:
+			return ReadJson(fn, path, [&]() { return from_json(member); });
+		default:
+			throw not_biom();
+		}
+	}
 	default:
-		throw not_biom();
+		// HDF5, or a file HDF5 decides about: its signature may follow a user block
+		return ReadHdf5(fn, path, [&]() {
+			if (!miint::BIOMReader::IsBIOM(local_path)) {
+				throw IOException("File is not a BIOM file: " + path);
+			}
+			return from_file(local_path);
+		});
 	}
 }
 
 } // namespace
 
 miint::BIOMTable ReadBIOMTableFunction::ReadBIOMFile(const std::string &path, const std::string &local_path) {
-	// 64 bytes: room for a byte-order mark and whitespace before a JSON table's '{'
-	switch (miint::SniffBIOMContainer(ReadLocalFile(path, local_path, 64))) {
-	case miint::BIOMContainer::JSON:
-		return ParseJson(path, ReadLocalFile(path, local_path));
-	case miint::BIOMContainer::ZIP:
-		return ReadQza(path, local_path);
-	default:
-		// HDF5, or a file HDF5 decides about: its signature may follow a user block
-		return ReadHdf5(path, [&]() {
-			if (!miint::BIOMReader::IsBIOM(local_path)) {
-				throw IOException("File is not a BIOM file: " + path);
-			}
-			return miint::BIOMReader(local_path).read();
-		});
-	}
+	return ReadAnyBIOM(
+	    "read_biom", path, local_path, [](const std::string &file) { return miint::BIOMReader(file).read(); },
+	    [](const std::string &bytes) { return miint::BIOMReader::ReadImage(bytes); },
+	    [](const std::string &text) { return miint::ParseBIOMJson(text); });
 }
 
 unique_ptr<FunctionData> ReadBIOMTableFunction::Bind(ClientContext &context, TableFunctionBindInput &input,
@@ -334,22 +346,15 @@ unique_ptr<GlobalTableFunctionState> BIOMIdsInit(ClientContext &context, TableFu
 	auto &data = input.bind_data->Cast<BIOMIdsData>();
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto resolved = miint::RemoteFileHelper::ResolveAllToLocal(fs, context, {data.path});
-	const auto &local_path = resolved.Files()[0].local_path;
+	using Ids = std::pair<std::vector<std::string>, std::vector<std::string>>;
+	const auto ids_of = [](const miint::BIOMTable &table) { return Ids(table.SampleIDs(), table.FeatureIDs()); };
 	auto state = make_uniq<BIOMIdsState>();
-	const auto container = miint::SniffBIOMContainer(ReadLocalFile(data.path, local_path, 64));
-	if (container == miint::BIOMContainer::JSON || container == miint::BIOMContainer::ZIP) {
-		auto table = ReadBIOMTableFunction::ReadBIOMFile(data.path, local_path);
-		state->sample_ids = table.SampleIDs();
-		state->feature_ids = table.FeatureIDs();
-	} else {
-		// HDF5: the id datasets alone, not the matrix
-		std::tie(state->sample_ids, state->feature_ids) = ReadHdf5(data.path, [&]() {
-			if (!miint::BIOMReader::IsBIOM(local_path)) {
-				throw IOException("File is not a BIOM file: " + data.path);
-			}
-			return miint::BIOMReader(local_path).ReadIds();
-		});
-	}
+	std::tie(state->sample_ids, state->feature_ids) = ReadAnyBIOM(
+	    "read_biom_ids", data.path, resolved.Files()[0].local_path,
+	    // HDF5: the id datasets alone, not the matrix
+	    [](const std::string &file) { return miint::BIOMReader(file).ReadIds(); },
+	    [&](const std::string &bytes) { return ids_of(miint::BIOMReader::ReadImage(bytes)); },
+	    [&](const std::string &text) { return ids_of(miint::ParseBIOMJson(text)); });
 	return std::move(state);
 }
 
@@ -373,11 +378,97 @@ void BIOMIdsExecute(ClientContext &, TableFunctionInput &input, DataChunk &outpu
 	output.SetChildCardinality(n);
 }
 
+// read_biom_metadata(path, axis := 'observation'): an axis's per-id metadata, a row per id and key
+struct BIOMMetadataData : public TableFunctionData {
+	std::string path;
+	bool observation = true;
+};
+
+struct BIOMMetadataState : public GlobalTableFunctionState {
+	miint::BIOMMetadata metadata;
+	size_t cursor = 0;
+};
+
+unique_ptr<FunctionData> BIOMMetadataBind(ClientContext &context, TableFunctionBindInput &input,
+                                          vector<LogicalType> &return_types, vector<Identifier> &names) {
+	if (input.inputs[0].IsNull()) {
+		throw InvalidInputException("read_biom_metadata: path cannot be NULL");
+	}
+	auto data = make_uniq<BIOMMetadataData>();
+	data->path = input.inputs[0].ToString();
+	for (const auto &kv : input.named_parameters) {
+		if (StringUtil::Lower(kv.first.GetIdentifierName()) != "axis") {
+			continue;
+		}
+		const std::string axis = kv.second.IsNull() ? "" : StringUtil::Lower(kv.second.ToString());
+		if (axis != "observation" && axis != "sample") {
+			throw BinderException("read_biom_metadata: axis must be 'observation' or 'sample', not %s",
+			                      kv.second.IsNull() ? "NULL" : "'" + kv.second.ToString() + "'");
+		}
+		data->observation = axis == "observation";
+	}
+	auto &fs = FileSystem::GetFileSystem(context);
+	if (!miint::RemoteFileHelper::IsRemotePath(data->path) && !fs.FileExists(data->path)) {
+		throw IOException("File not found: " + data->path);
+	}
+	names.emplace_back("position");
+	return_types.emplace_back(LogicalType::INTEGER);
+	names.emplace_back("id");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("key");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("value");
+	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
+	return std::move(data);
+}
+
+unique_ptr<GlobalTableFunctionState> BIOMMetadataInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &data = input.bind_data->Cast<BIOMMetadataData>();
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto resolved = miint::RemoteFileHelper::ResolveAllToLocal(fs, context, {data.path});
+	const bool observation = data.observation;
+	auto state = make_uniq<BIOMMetadataState>();
+	state->metadata = ReadAnyBIOM(
+	    "read_biom_metadata", data.path, resolved.Files()[0].local_path,
+	    [&](const std::string &file) { return miint::BIOMReader(file).ReadMetadata(observation); },
+	    [&](const std::string &bytes) { return miint::BIOMReader::ReadImageMetadata(bytes, observation); },
+	    [&](const std::string &text) { return miint::ParseBIOMJsonMetadata(text, observation); });
+	return std::move(state);
+}
+
+void BIOMMetadataExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<BIOMMetadataState>();
+	const auto &entries = state.metadata.entries;
+	const size_t n = std::min<size_t>(STANDARD_VECTOR_SIZE, entries.size() - state.cursor);
+	for (size_t i = 0; i < n; ++i) {
+		const auto &e = entries[state.cursor + i];
+		output.SetValue(0, i, Value::INTEGER(static_cast<int32_t>(e.position)));
+		output.SetValue(1, i, Value(state.metadata.ids[e.position]));
+		output.SetValue(2, i, Value(e.key));
+		if (e.is_null) {
+			output.SetValue(3, i, Value(LogicalType::LIST(LogicalType::VARCHAR)));
+		} else {
+			vector<Value> items;
+			items.reserve(e.value.size());
+			for (const auto &item : e.value) {
+				items.emplace_back(item);
+			}
+			output.SetValue(3, i, Value::LIST(LogicalType::VARCHAR, std::move(items)));
+		}
+	}
+	state.cursor += n;
+	output.SetChildCardinality(n);
+}
+
 } // namespace
 
 void ReadBIOMTableFunction::Register(ExtensionLoader &loader) {
 	loader.RegisterFunction(GetFunction());
 	loader.RegisterFunction(
 	    TableFunction("read_biom_ids", {LogicalType::VARCHAR}, BIOMIdsExecute, BIOMIdsBind, BIOMIdsInit));
+	TableFunction metadata("read_biom_metadata", {LogicalType::VARCHAR}, BIOMMetadataExecute, BIOMMetadataBind,
+	                       BIOMMetadataInit);
+	AddNamedParameter(metadata, "axis", LogicalType::VARCHAR);
+	loader.RegisterFunction(metadata);
 }
 }; // namespace duckdb

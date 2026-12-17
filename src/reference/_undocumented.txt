@@ -175,6 +175,7 @@ qc_version
 rarefy_feature_table
 read_biom
 read_biom_ids
+read_biom_metadata
 read_ena
 read_ena_attributes
 read_ena_sequences

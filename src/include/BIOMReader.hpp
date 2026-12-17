@@ -6,6 +6,7 @@
 #include <mutex>
 #include <utility>
 #include "BIOMTable.hpp"
+#include "biom_formats.hpp"
 #include <hdf5.h>
 
 namespace miint {
@@ -86,6 +87,8 @@ private:
 	//! Takes `file_id` (closing it if a dataset cannot be opened)
 	explicit BIOMReader(hid_t file_id);
 	void OpenDatasets(hid_t file_id);
+	//! An HDF5 file served from `bytes`, checked for BIOM's format-version; the caller takes it
+	static hid_t OpenImage(const std::string &bytes);
 
 public:
 	explicit BIOMReader(const std::string &path1);
@@ -97,6 +100,12 @@ public:
 	//! are HDF5 but not BIOM, and std::runtime_error naming the HDF5 call that failed otherwise. Take a
 	//! Hdf5FailureRecorder around the call, as for the path constructor.
 	static BIOMTable ReadImage(const std::string &bytes);
+	//! The per-id metadata of one axis (/observation/metadata or /sample/metadata), as biom-format reads it:
+	//! a dataset per key ('@@SLASH@@' in its name standing for '/'), one value per id, or a row of a 2-D
+	//! dataset per id for a list category. Throws std::runtime_error on a dataset it cannot read.
+	BIOMMetadata ReadMetadata(bool observation) const;
+	//! ReadMetadata of a BIOM 2.x HDF5 file held in memory; throws as ReadImage does
+	static BIOMMetadata ReadImageMetadata(const std::string &bytes, bool observation);
 	//! False for a missing file, a file that is not HDF5, and an HDF5 file whose format-version is not two
 	//! values HDF5 reads as integers, the first 2. Throws std::runtime_error naming the HDF5 call that failed
 	//! to open the file or to find its format-version; a Hdf5FailureRecorder covering the call has the reason.

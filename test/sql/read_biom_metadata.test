@@ -1,0 +1,114 @@
+# name: test/sql/read_biom_metadata.test
+# description: read_biom_metadata reads a BIOM table's per-id metadata, as biom-format reads it
+# group: [sql]
+
+require miint
+
+require-env HDF5_AVAILABLE
+
+# metadata.biom was written by biom-format 2.1.17: a list category (taxonomy, one id's list empty), a
+# float, a string with a '/' in its name (stored as '@@SLASH@@'), and an integer and a string per sample
+query IITTI
+SELECT position, id, key, array_to_string(value, '|'), len(value)
+FROM read_biom_metadata('data/biom/metadata.biom') ORDER BY ALL;
+----
+0	o1	a/b	x	1
+0	o1	confidence	0.93	1
+0	o1	taxonomy	k__A|p__B|c__C	3
+1	o2	a/b	y	1
+1	o2	confidence	0.5	1
+1	o2	taxonomy	k__A	1
+2	o3	a/b	(empty)	1
+2	o3	confidence	1.0	1
+2	o3	taxonomy	NULL	NULL
+3	o4	a/b	z;w	1
+3	o4	confidence	0.25	1
+3	o4	taxonomy	k__D|p__E	2
+
+query IITT
+SELECT position, id, key, array_to_string(value, '|')
+FROM read_biom_metadata('data/biom/metadata.biom', axis := 'sample') ORDER BY ALL;
+----
+0	s1	depth	3
+0	s1	site	gut
+1	s2	depth	10
+1	s2	site	skin
+2	s3	depth	7
+2	s3	site	oral
+
+# rows come by position, then key
+query IT
+SELECT position, key FROM read_biom_metadata('data/biom/metadata.biom') LIMIT 4;
+----
+0	a/b
+0	confidence
+0	taxonomy
+1	a/b
+
+# a seven-rank taxonomy, as biom-format reads it
+query T
+SELECT value FROM read_biom_metadata('data/biom/test.biom') WHERE id = 'GG_OTU_1';
+----
+[k__Bacteria, p__Proteobacteria, c__Gammaproteobacteria, o__Enterobacteriales, f__Enterobacteriaceae, g__Escherichia, s__]
+
+# the positions are read_biom_ids'
+query I
+SELECT count(*) FROM read_biom_metadata('data/biom/test.biom', axis := 'sample') m
+JOIN read_biom_ids('data/biom/test.biom') i ON i.axis = 'sample' AND i.position = m.position AND i.id = m.id;
+----
+24
+
+# ── BIOM 1.0 JSON and QIIME 2 archives: the same rows as the HDF5 file ──
+foreach pair metadata.biom|metadata.json.biom test.biom|test.json.biom test.biom|test.qza test.biom|test_json.qza
+
+foreach axis observation sample
+
+query I
+SELECT count(*) FROM (
+  SELECT * FROM read_biom_metadata('data/biom/' || split_part('{pair}', '|', 1), axis := '{axis}')
+  EXCEPT ALL
+  SELECT * FROM read_biom_metadata('data/biom/' || split_part('{pair}', '|', 2), axis := '{axis}'));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM read_biom_metadata('data/biom/' || split_part('{pair}', '|', 1), axis := '{axis}'))
+     = (SELECT count(*) FROM read_biom_metadata('data/biom/' || split_part('{pair}', '|', 2), axis := '{axis}'));
+----
+true
+
+endloop
+
+endloop
+
+# a table without metadata has no rows
+query I
+SELECT count(*) FROM read_biom_metadata('data/biom/empty.biom');
+----
+0
+
+# ── errors ──
+statement error
+SELECT * FROM read_biom_metadata('data/biom/test.biom', axis := 'feature');
+----
+axis must be 'observation' or 'sample'
+
+statement error
+SELECT * FROM read_biom_metadata(NULL);
+----
+path cannot be NULL
+
+statement error
+SELECT * FROM read_biom_metadata('data/biom/missing.biom');
+----
+File not found
+
+statement error
+SELECT * FROM read_biom_metadata('data/biom/notbiom.h5');
+----
+not a BIOM file
+
+statement error
+SELECT * FROM read_biom_metadata('data/biom/notbiom_member.qza');
+----
+not BIOM

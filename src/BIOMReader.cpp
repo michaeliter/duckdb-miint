@@ -249,7 +249,7 @@ bool BIOMReader::IsBIOM(const std::string &path) {
 	return valid;
 }
 
-BIOMTable BIOMReader::ReadImage(const std::string &bytes) {
+hid_t BIOMReader::OpenImage(const std::string &bytes) {
 	// The core driver serves the file from memory; H5Pset_file_image copies `bytes` into it
 	const hid_t fapl = H5Pcreate(H5P_FILE_ACCESS);
 	if (fapl < 0) {
@@ -276,7 +276,151 @@ BIOMTable BIOMReader::ReadImage(const std::string &bytes) {
 		H5Fclose(file_id);
 		throw std::invalid_argument("an HDF5 file without BIOM's format-version");
 	}
-	const BIOMReader reader(file_id); // takes the file
+	return file_id;
+}
+
+BIOMTable BIOMReader::ReadImage(const std::string &bytes) {
+	const BIOMReader reader(OpenImage(bytes)); // takes the file
 	return reader.read();
+}
+
+BIOMMetadata BIOMReader::ReadImageMetadata(const std::string &bytes, bool observation) {
+	const BIOMReader reader(OpenImage(bytes)); // takes the file
+	return reader.ReadMetadata(observation);
+}
+
+namespace {
+
+// Closes an HDF5 handle when it goes out of scope
+struct Hdf5Handle {
+	hid_t id;
+	herr_t (*close)(hid_t);
+	~Hdf5Handle() {
+		if (id >= 0) {
+			close(id);
+		}
+	}
+};
+
+// Every cell of one metadata dataset as text, row-major
+std::vector<std::string> MetadataCells(hid_t ds, size_t count, const std::string &name) {
+	const Hdf5Handle type {H5Dget_type(ds), H5Tclose};
+	const Hdf5Handle space {H5Dget_space(ds), H5Sclose};
+	if (type.id < 0 || space.id < 0) {
+		throw std::runtime_error("cannot read the type of metadata '" + name + "'");
+	}
+	std::vector<std::string> cells(count);
+	const auto failed = [&]() { return std::runtime_error("cannot read metadata '" + name + "'"); };
+	switch (H5Tget_class(type.id)) {
+	case H5T_STRING:
+		if (H5Tis_variable_str(type.id) > 0) {
+			std::vector<char *> text(count, nullptr);
+			if (H5Dread(ds, type.id, H5S_ALL, H5S_ALL, H5P_DEFAULT, text.data()) < 0) {
+				throw failed();
+			}
+			for (size_t i = 0; i < count; ++i) {
+				cells[i] = text[i] ? text[i] : "";
+			}
+			H5Dvlen_reclaim(type.id, space.id, H5P_DEFAULT, text.data());
+		} else {
+			const size_t size = H5Tget_size(type.id);
+			std::vector<char> text(count * size);
+			if (size == 0 || H5Dread(ds, type.id, H5S_ALL, H5S_ALL, H5P_DEFAULT, text.data()) < 0) {
+				throw failed();
+			}
+			for (size_t i = 0; i < count; ++i) {
+				const char *cell = text.data() + i * size;
+				cells[i].assign(cell, std::find(cell, cell + size, '\0'));
+			}
+		}
+		break;
+	case H5T_INTEGER:
+		if (H5Tget_sign(type.id) == H5T_SGN_NONE) {
+			std::vector<uint64_t> values(count);
+			if (H5Dread(ds, H5T_NATIVE_UINT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+				throw failed();
+			}
+			std::transform(values.begin(), values.end(), cells.begin(), [](uint64_t v) { return std::to_string(v); });
+		} else {
+			std::vector<int64_t> values(count);
+			if (H5Dread(ds, H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+				throw failed();
+			}
+			std::transform(values.begin(), values.end(), cells.begin(), [](int64_t v) { return std::to_string(v); });
+		}
+		break;
+	case H5T_FLOAT: {
+		std::vector<double> values(count);
+		if (H5Dread(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()) < 0) {
+			throw failed();
+		}
+		std::transform(values.begin(), values.end(), cells.begin(), BIOMMetadataReal);
+		break;
+	}
+	default:
+		throw std::runtime_error("metadata '" + name + "' is neither text nor numbers");
+	}
+	return cells;
+}
+
+} // namespace
+
+BIOMMetadata BIOMReader::ReadMetadata(bool observation) const {
+	BIOMMetadata out;
+	out.ids = BIOMTable::load_dataset_1D_str(observation ? ds_obs_ids : ds_samp_ids);
+	const char *axis = observation ? "/observation" : "/sample";
+	const std::string group_path = std::string(axis) + "/metadata";
+	if (H5Lexists(file_handle, axis, H5P_DEFAULT) <= 0 ||
+	    H5Lexists(file_handle, group_path.c_str(), H5P_DEFAULT) <= 0) {
+		return out;
+	}
+	const Hdf5Handle group {H5Gopen2(file_handle, group_path.c_str(), H5P_DEFAULT), H5Gclose};
+	H5G_info_t info;
+	if (group.id < 0 || H5Gget_info(group.id, &info) < 0) {
+		throw std::runtime_error("cannot open " + group_path);
+	}
+	const size_t n_ids = out.ids.size();
+	for (hsize_t k = 0; k < info.nlinks; ++k) {
+		const ssize_t length =
+		    H5Lget_name_by_idx(group.id, ".", H5_INDEX_NAME, H5_ITER_INC, k, nullptr, 0, H5P_DEFAULT);
+		if (length < 0) {
+			throw std::runtime_error("cannot list " + group_path);
+		}
+		std::string name(static_cast<size_t>(length), '\0');
+		H5Lget_name_by_idx(group.id, ".", H5_INDEX_NAME, H5_ITER_INC, k, &name[0], name.size() + 1, H5P_DEFAULT);
+		const Hdf5Handle ds {H5Dopen2(group.id, name.c_str(), H5P_DEFAULT), H5Dclose};
+		const Hdf5Handle space {ds.id < 0 ? -1 : H5Dget_space(ds.id), H5Sclose};
+		if (space.id < 0) {
+			throw std::runtime_error("cannot open metadata '" + name + "'");
+		}
+		const int rank = H5Sget_simple_extent_ndims(space.id);
+		hsize_t dims[2] = {0, 1};
+		if (rank < 1 || rank > 2 || H5Sget_simple_extent_dims(space.id, dims, nullptr) < 0 || dims[0] != n_ids) {
+			throw std::runtime_error("metadata '" + name + "' is not one value or one row per id");
+		}
+		const size_t width = rank == 2 ? dims[1] : 1;
+		const std::vector<std::string> cells = MetadataCells(ds.id, n_ids * width, name);
+		std::string key = name;
+		for (size_t at; (at = key.find("@@SLASH@@")) != std::string::npos;) {
+			key.replace(at, 9, "/");
+		}
+		for (size_t i = 0; i < n_ids; ++i) {
+			BIOMMetadataEntry e {i, key, false, {}};
+			if (rank == 1) {
+				e.value.push_back(cells[i]);
+			} else {
+				// a list category's row, padded with empty strings
+				for (size_t j = 0; j < width; ++j) {
+					if (!cells[i * width + j].empty()) {
+						e.value.push_back(cells[i * width + j]);
+					}
+				}
+				e.is_null = e.value.empty();
+			}
+			out.entries.push_back(std::move(e));
+		}
+	}
+	out.Sort();
+	return out;
 }
 } // namespace miint
