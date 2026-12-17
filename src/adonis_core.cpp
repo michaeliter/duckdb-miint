@@ -178,10 +178,11 @@ AdonisResult Adonis(std::vector<double> distances, uint32_t n, const std::vector
 
 	// Permutations in batches (bases of about 16 MB for the product), drawn in
 	// order from the one generator, then scored across workers in units of a fixed
-	// size: products of 256 columns, whatever the thread count, so Eigen blocks
+	// size: products of 64 columns, whatever the thread count, so Eigen blocks
 	// them the same way and the scores are the same bits on any number of threads.
+	// Small enough that a batch is dozens of units, so every worker has some.
 	WorkerPool pool(std::max(1, threads));
-	const Eigen::Index unit = by_hat ? 1 : std::max<Eigen::Index>(1, 256 / p);
+	const Eigen::Index unit = by_hat ? 1 : std::max<Eigen::Index>(1, 64 / p);
 	const size_t batch =
 	    by_hat ? std::min<size_t>(n_permutations, 64 * static_cast<size_t>(pool.Threads()))
 	           : std::max<size_t>(1, std::min<size_t>(n_permutations, (size_t(2) << 20) / (static_cast<size_t>(n) *
