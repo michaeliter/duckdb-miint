@@ -89,9 +89,9 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 // trials whose disparity is strictly below `true_m2`, and returns
 // (count + 1)/(permutations + 1) — the +1 avoids a zero p-value (scikit-bio
 // convention). `ref`/`other` are the (n x d) row-major clouds the true fit used.
-// Reproducible given `seed` within one C++ standard library; the exact draw
-// sequence is NOT portable across libstdc++/libc++/MSVC because
-// std::uniform_int_distribution's algorithm is implementation-defined.
+// Reproducible given `seed` on any platform: the shuffles draw from mt19937_64
+// through a portable bounded draw (seeded_permutation.hpp), not
+// std::uniform_int_distribution, whose mapping is implementation-defined.
 // `permutations == 0` returns NaN.
 //
 // NOTE: this is an independent implementation of the published test, not a port.

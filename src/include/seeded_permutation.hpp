@@ -51,6 +51,9 @@ public:
 			                            std::to_string(n) + " samples (got " + std::to_string(strata.size()) + ")");
 		}
 		for (uint32_t i = 0; i < n; ++i) {
+			if (strata[i] >= n) {
+				throw std::invalid_argument("a stratum code must be below the number of samples");
+			}
 			if (strata[i] >= members_.size()) {
 				members_.resize(strata[i] + 1);
 			}

@@ -22,9 +22,10 @@ struct PcoaResult {
 //!
 //! The eigenpairs come from a Householder tridiagonalization, the tridiagonal's
 //! eigenvalues, and inverse iteration for the n_dims vectors wanted, so the cost
-//! is that of the eigenvalues alone plus O(n^2 n_dims): O(n^3) time and two n x n
-//! double buffers. Requires 1 <= n_dims <= n - 1. DuckDB-free.
-PcoaResult PcoaEigh(const std::vector<double> &distances, uint32_t n, uint32_t n_dims);
+//! is that of the eigenvalues alone plus O(n^2 n_dims): O(n^3) time. `distances`
+//! is consumed (centered in place), so the peak is two n x n double buffers, it and
+//! the tridiagonalization's own copy. Requires 1 <= n_dims <= n - 1. DuckDB-free.
+PcoaResult PcoaEigh(std::vector<double> distances, uint32_t n, uint32_t n_dims);
 
 } // namespace ordination
 } // namespace miint

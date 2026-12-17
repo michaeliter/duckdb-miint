@@ -129,3 +129,18 @@ statement error
 SELECT * FROM adonis('d6', 'md6_total', terms := ['total']);
 ----
 labels an output row
+
+# all distances equal: F is 0/0, so no p-value
+statement ok
+CREATE TABLE d6_zero AS SELECT sample_a, sample_b, 0.0 AS distance FROM d6;
+
+query TII
+SELECT term, f_stat IS NULL, p_value IS NULL FROM adonis('d6_zero', 'md6', terms := ['a']) WHERE term = 'a';
+----
+a	true	true
+
+# permanova's named parameters reject NULL (fp64 := NULL used to be an internal error)
+statement error
+SELECT * FROM permanova('d6', 'md6', variables := ['a'], fp64 := NULL);
+----
+fp64 cannot be NULL

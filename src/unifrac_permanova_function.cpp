@@ -373,6 +373,9 @@ unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, Tabl
 	bool fp64 = false;
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
+		if (kv.second.IsNull()) {
+			throw BinderException("permanova: %s cannot be NULL", key);
+		}
 		if (key == "n_permutations") {
 			n_permutations = kv.second.GetValue<int32_t>();
 		} else if (key == "variables") {
@@ -518,7 +521,10 @@ unique_ptr<FunctionData> AdonisBind(ClientContext &context, TableFunctionBindInp
 	}
 	const int n_threads = ResolveThreadsParameter(context, threads, "adonis");
 
-	auto dist = ReadDistanceTable(context, table_name, "adonis", /*fp64=*/true);
+	// the matrix, and per term with many columns a hat-matrix temporary (8 bytes a
+	// cell) and its packed upper triangle (4)
+	auto dist =
+	    ReadDistanceTable(context, table_name, "adonis", /*fp64=*/true, 17.0 + 4.0 * static_cast<double>(terms.size()));
 	std::vector<std::string> columns = terms;
 	if (!strata.empty()) {
 		columns.push_back(strata);

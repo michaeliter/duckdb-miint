@@ -95,8 +95,10 @@ unique_ptr<FunctionData> MantelBind(ClientContext &context, TableFunctionBindInp
 	}
 	const int n_threads = ResolveThreadsParameter(context, threads, "mantel");
 
-	auto x = ReadDistanceTable(context, x_name, "mantel", /*fp64=*/true);
-	auto y = ReadDistanceTable(context, y_name, "mantel", /*fp64=*/true);
+	// x, y and y realigned to x's order are held at once: 24 bytes a cell (each
+	// read's guard sees only the budget, not the other matrix, so both count all)
+	auto x = ReadDistanceTable(context, x_name, "mantel", /*fp64=*/true, 25.0);
+	auto y = ReadDistanceTable(context, y_name, "mantel", /*fp64=*/true, 25.0);
 	// strict: the same samples on both sides, y reordered to x's order
 	if (x.n_samples != y.n_samples) {
 		throw InvalidInputException("mantel: '%s' has %u samples and '%s' has %u; both must cover the same samples",

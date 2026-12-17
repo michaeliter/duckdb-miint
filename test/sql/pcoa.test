@@ -163,6 +163,24 @@ SELECT * FROM pcoa('dist_conflict', n_dims := 2);
 ----
 conflicting distances
 
+# A duplicate that differs only past float precision is the same distance, in
+# either precision: fp64 accepts what fp32 does.
+statement ok
+CREATE TABLE dist_near_dup AS SELECT * FROM (VALUES
+    ('A', 'B', 0.1::DOUBLE), ('B', 'A', nextafter(0.1::DOUBLE, 1.0::DOUBLE)),
+    ('A', 'C', 0.6::DOUBLE), ('B', 'C', 0.3::DOUBLE)
+) AS t(sample_a, sample_b, distance);
+
+query I
+SELECT count(*) FROM pcoa('dist_near_dup', n_dims := 1, method := 'eigh');
+----
+3
+
+query I
+SELECT count(*) FROM pcoa('dist_near_dup', n_dims := 1, fp64 := true);
+----
+3
+
 # Fewer than 2 distinct samples → error (a single self-pair yields 1 id).
 statement ok
 CREATE TABLE dist_one AS SELECT * FROM (VALUES ('A', 'A', 0.0)) AS t(sample_a, sample_b, distance);

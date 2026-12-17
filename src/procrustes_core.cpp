@@ -1,4 +1,5 @@
 #include "procrustes_core.hpp"
+#include "seeded_permutation.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -189,10 +190,7 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 
 	uint32_t below = 0;
 	for (uint32_t trial = 0; trial < permutations; ++trial) {
-		for (uint32_t i = n; i > 1; --i) {
-			std::uniform_int_distribution<uint32_t> dist(0, i - 1);
-			std::swap(perm[i - 1], perm[dist(rng)]);
-		}
+		::miint::ordination::detail::Shuffle(perm, rng);
 		for (uint32_t r = 0; r < n; ++r) {
 			const double *src = other + static_cast<std::size_t>(perm[r]) * d;
 			double *dst = shuffled.data() + static_cast<std::size_t>(r) * d;

@@ -142,7 +142,7 @@ Eigen::MatrixXd TridiagonalEigenvectors(const Eigen::VectorXd &diag, const Eigen
 
 } // namespace
 
-PcoaResult PcoaEigh(const std::vector<double> &distances, uint32_t n, uint32_t n_dims) {
+PcoaResult PcoaEigh(std::vector<double> distances, uint32_t n, uint32_t n_dims) {
 	if (n_dims < 1 || n_dims + 1 > n) {
 		throw std::invalid_argument("PcoaEigh: n_dims must be between 1 and n - 1 (n = " + std::to_string(n) +
 		                            ", n_dims = " + std::to_string(n_dims) + ")");
@@ -150,27 +150,19 @@ PcoaResult PcoaEigh(const std::vector<double> &distances, uint32_t n, uint32_t n
 	if (distances.size() != static_cast<size_t>(n) * n) {
 		throw std::invalid_argument("PcoaEigh: distances must hold n x n values");
 	}
-	// Gower centering: G = -1/2 (D^2 - row means - column means + grand mean)
-	Eigen::MatrixXd g(n, n);
-	Eigen::VectorXd row_mean = Eigen::VectorXd::Zero(n);
-	for (uint32_t i = 0; i < n; ++i) {
-		for (uint32_t j = 0; j < n; ++j) {
-			const double d = distances[static_cast<size_t>(i) * n + j];
-			g(i, j) = -0.5 * d * d;
-			row_mean[i] += g(i, j);
-		}
-	}
-	row_mean /= static_cast<double>(n);
-	const double grand_mean = row_mean.mean();
-	for (uint32_t j = 0; j < n; ++j) {
-		for (uint32_t i = 0; i < n; ++i) {
-			g(i, j) = g(i, j) - row_mean[i] - row_mean[j] + grand_mean;
-		}
-	}
+	// Gower centering, in place: G = -1/2 (D^2 - row means - column means + grand
+	// mean); D is symmetric, so its row means are its column means
+	Eigen::Map<Eigen::MatrixXd> g(distances.data(), n, n);
+	g = g.array().square() * -0.5;
+	const Eigen::VectorXd mean = g.rowwise().mean();
+	const double grand_mean = mean.mean();
+	g.colwise() -= mean;
+	g.rowwise() -= mean.transpose();
+	g.array() += grand_mean;
 	const double trace = g.trace();
 
 	const Eigen::Tridiagonalization<Eigen::MatrixXd> tri(g);
-	g.resize(0, 0);
+	distances = std::vector<double>();
 	const Eigen::VectorXd diag = tri.diagonal();
 	const Eigen::VectorXd off = tri.subDiagonal();
 	Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver;

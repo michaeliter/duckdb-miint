@@ -50,7 +50,8 @@ struct AdonisResult {
 //! trace(Q' G Q) over its basis Q. Permutations move the rows of the bases, every
 //! term on the same permutations, scored many at once in one matrix product.
 //!
-//! p = (1 + #{F* >= F - 1e-12 |F|}) / (1 + n_permutations). The permutations come
+//! p = (1 + #{F* >= F - sqrt(eps) max(1, |F|)}) / (1 + n_permutations), NaN when
+//! F is not finite (all distances equal, or an exact fit). The permutations come
 //! from one mt19937_64 seeded with `seed` (random when negative) through a
 //! portable bounded draw, so a seed gives the same p-values on any platform and
 //! any number of threads. Throws std::invalid_argument on malformed input.

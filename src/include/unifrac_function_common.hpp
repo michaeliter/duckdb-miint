@@ -169,9 +169,13 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 // one dictionary emitted under that type, so their resolved output types must
 // match (else a BinderException) — sample_a's is mirrored.
 //! With `fp64`, the matrix is built in double (DenseDistanceMatrix::matrix64) and
-//! `matrix` is left empty.
+//! `matrix` is left empty. `peak_bytes_per_cell` is the caller's whole peak per
+//! matrix cell, for the memory guard, when it holds more than the matrix being read
+//! (another matrix, a copy, workspace); 0 means the read itself: 5 bytes (fp32 and
+//! the fill bitmap), 9 in fp64.
 DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string &table_name,
-                                      const std::string &caller_name, bool fp64 = false);
+                                      const std::string &caller_name, bool fp64 = false,
+                                      double peak_bytes_per_cell = 0.0);
 
 // A dense point cloud materialized from a coordinate relation in pcoa's long
 // form (`sample_id, axis, coordinate`) — the shape every ordination in this

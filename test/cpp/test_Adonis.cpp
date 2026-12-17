@@ -166,3 +166,16 @@ TEST_CASE("Adonis rejects malformed input", "[adonis]") {
 	    std::invalid_argument);
 	REQUIRE_THROWS_AS(Adonis({0.0}, 1, {}, {}, PermutationScheme::FREE, 0, 1, 1), std::invalid_argument);
 }
+
+TEST_CASE("An F that is not finite has no p-value", "[adonis]") {
+	// all distances zero: every sum of squares is 0, F = 0/0
+	const std::vector<double> zero(36, 0.0);
+	const auto r = Adonis(zero, 6, {Term("a", {0, 0, 0, 1, 1, 1})}, {}, PermutationScheme::FREE, 99, 1, 1);
+	CHECK(std::isnan(r.terms[0].f_stat));
+	CHECK(std::isnan(r.terms[0].p_value));
+}
+
+TEST_CASE("A stratum code must be below the sample count", "[adonis]") {
+	REQUIRE_THROWS_AS(AdonisPermutations(4, {0, 0, 1, 0xFFFFFFFFu}, PermutationScheme::WITHIN_STRATA, 1, 1),
+	                  std::invalid_argument);
+}

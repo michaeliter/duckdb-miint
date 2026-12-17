@@ -331,7 +331,7 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 }
 
 DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string &table_name,
-                                      const std::string &caller_name, bool fp64) {
+                                      const std::string &caller_name, bool fp64, double peak_bytes_per_cell) {
 	// ── Pass 1: the id dictionary (schema probe + id-type check + sorted ids) ──
 	// Learning N before reading any distance is what keeps this bounded. The
 	// previous single-pass design had to park every row somewhere first (N was
@@ -361,7 +361,8 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	// the dictionary) means the estimate is compared against a budget that the
 	// reader has not already eaten into.
 	{
-		const auto est_bytes = static_cast<idx_t>((fp64 ? 9.0 : 5.0) * static_cast<double>(n) * static_cast<double>(n));
+		const double per_cell = std::max(peak_bytes_per_cell, fp64 ? 9.0 : 5.0);
+		const auto est_bytes = static_cast<idx_t>(per_cell * static_cast<double>(n) * static_cast<double>(n));
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
 		const auto max_memory = buffer_manager.GetMaxMemory();
 		const auto used_memory = buffer_manager.GetUsedMemory();

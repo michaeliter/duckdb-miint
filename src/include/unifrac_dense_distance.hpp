@@ -109,7 +109,9 @@ public:
 		const size_t ji = static_cast<size_t>(j) * n_ + i;
 		const T v = static_cast<T>(distance);
 		if (filled_[ij]) {
-			if (matrix_[ij] != v) {
+			// compared as floats in either precision, so a table that one function
+			// accepts (duplicates differing past float precision) every one does
+			if (static_cast<float>(matrix_[ij]) != static_cast<float>(v)) {
 				throw std::invalid_argument("conflicting distances for pair ('" + ids_[i] + "', '" + ids_[j] + "')");
 			}
 			return; // identical duplicate — no-op

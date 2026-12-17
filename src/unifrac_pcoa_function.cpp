@@ -493,7 +493,8 @@ void RunUnifracPcoa(ClientContext &context, const UnifracPcoaData &data, std::ve
 // The metric-agnostic ordination: read the condensed relation into a dense matrix
 // and ordinate it. Runs per execution — see UnifracPcoaData.
 void RunPcoaFromDistances(ClientContext &context, const UnifracPcoaData &data, std::vector<PcoaRow> &out_rows) {
-	auto dist = ReadDistanceTable(context, data.table_name, "pcoa", data.eigh || data.fp64);
+	// eigh holds the matrix and the tridiagonalization's copy of it: 16 bytes a cell
+	auto dist = ReadDistanceTable(context, data.table_name, "pcoa", data.eigh || data.fp64, data.eigh ? 16.0 : 0.0);
 	const auto n_dims = static_cast<uint32_t>(data.n_dims);
 	if (n_dims > dist.n_samples - 1) {
 		throw InvalidInputException(
@@ -504,7 +505,7 @@ void RunPcoaFromDistances(ClientContext &context, const UnifracPcoaData &data, s
 	if (data.eigh) {
 		// Exact: a negative eigenvalue's axis is zeros, as scikit-bio returns it,
 		// never a positive axis's stand-in, so there is nothing to warn about.
-		const auto result = miint::ordination::PcoaEigh(dist.matrix64, dist.n_samples, n_dims);
+		const auto result = miint::ordination::PcoaEigh(std::move(dist.matrix64), dist.n_samples, n_dims);
 		for (uint32_t s = 0; s < dist.n_samples; ++s) {
 			for (uint32_t axis = 0; axis < n_dims; ++axis) {
 				PcoaRow row;

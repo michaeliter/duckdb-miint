@@ -12,6 +12,11 @@
 namespace miint {
 namespace ordination {
 
+namespace {
+// sqrt(DBL_EPSILON), vegan's tolerance for a permuted F equal to the observed one
+constexpr double kTieTolerance = 1.4901161193847656e-08;
+} // namespace
+
 std::vector<std::vector<uint32_t>> AdonisPermutations(uint32_t n, const std::vector<uint32_t> &strata,
                                                       PermutationScheme scheme, uint32_t count, int64_t seed) {
 	SeededPermutation permuter(n, strata, scheme, seed);
@@ -216,8 +221,10 @@ AdonisResult Adonis(std::vector<double> distances, uint32_t n, const std::vector
 		for (Eigen::Index b = 0; b < count; ++b) {
 			f_stats(ss.data() + b * n_terms, f.data());
 			for (size_t t = 0; t < n_terms; ++t) {
-				// a permutation that reproduces the data may differ from it in the last bits
-				if (f[t] >= observed_f[t] - 1e-12 * std::fabs(observed_f[t])) {
+				// a permutation that reproduces the data may differ from it in the last
+				// bits, the more so as the products summing to it differ: vegan's
+				// sqrt(machine epsilon), relative once F passes 1
+				if (f[t] >= observed_f[t] - kTieTolerance * std::max(1.0, std::fabs(observed_f[t]))) {
 					++hits[t];
 				}
 			}
@@ -225,7 +232,10 @@ AdonisResult Adonis(std::vector<double> distances, uint32_t n, const std::vector
 		done += static_cast<uint32_t>(count);
 	}
 	for (size_t t = 0; t < n_terms; ++t) {
-		result.terms[t].p_value = static_cast<double>(hits[t] + 1) / (static_cast<double>(n_permutations) + 1.0);
+		// an F of 0/0 (all distances equal) or x/0 (an exact fit) has no p-value
+		result.terms[t].p_value = std::isfinite(observed_f[t])
+		                              ? static_cast<double>(hits[t] + 1) / (static_cast<double>(n_permutations) + 1.0)
+		                              : std::numeric_limits<double>::quiet_NaN();
 	}
 	return result;
 }
