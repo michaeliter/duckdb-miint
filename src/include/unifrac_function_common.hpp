@@ -131,6 +131,10 @@ struct DistanceRelationIds {
 	//! type: a predicate whose literal type differs from the column's makes DuckDB
 	//! cast the column, which is the whole cost this avoids.
 	LogicalType sample_id_predicate_type = LogicalType::VARCHAR;
+	//! sorted_ids as BIGINT, in the same order, when the id columns share an integer
+	//! type that fits one (TINYINT to BIGINT, UTINYINT to UINTEGER); empty otherwise.
+	//! Lets a reader match rows on the native value instead of its text.
+	std::vector<int64_t> integer_ids;
 };
 
 // Enumerate a condensed distance relation's id dictionary: probe the schema,

@@ -5,6 +5,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 
 #include "catalog_utils.hpp"
@@ -255,6 +256,22 @@ LogicalType ProbeDistanceTableIdType(ClientContext &context, const std::string &
 	return ResolveSampleIdOutputType(sample_a_type);
 }
 
+// An integer id type every value of which fits a BIGINT.
+static bool IsBigintSafeIdType(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+		return true;
+	default:
+		return false;
+	}
+}
+
 DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::string &table_name,
                                          const std::string &caller_name) {
 	DistanceRelationIds out;
@@ -270,15 +287,17 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 	// to produce bit-identical ordinations of the same samples, which they cannot do
 	// if one cuts batches in text order and the other numerically.
 	//
-	// `raw` rides along only to sort by. VARCHAR ids keep the original query, where
-	// the two orders are the same one.
+	// Native ids are made distinct before they are cast to text, so only the N
+	// distinct values are cast, not every row's two. VARCHAR ids keep the original
+	// query, where the two orders are the same one.
 	const bool native_ids = out.sample_id_predicate_type.id() != LogicalTypeId::VARCHAR;
+	const bool integer_ids = IsBigintSafeIdType(out.sample_id_predicate_type);
 	const std::string id_query =
-	    native_ids
-	        ? "SELECT id FROM (SELECT sample_a::VARCHAR AS id, sample_a AS raw FROM " + qname +
-	              " UNION SELECT sample_b::VARCHAR, sample_b FROM " + qname + ") WHERE id IS NOT NULL ORDER BY raw"
-	        : "SELECT id FROM (SELECT sample_a::VARCHAR AS id FROM " + qname + " UNION SELECT sample_b::VARCHAR FROM " +
-	              qname + ") WHERE id IS NOT NULL ORDER BY id";
+	    native_ids ? std::string("SELECT raw::VARCHAR") + (integer_ids ? ", raw::BIGINT" : "") +
+	                     " FROM (SELECT DISTINCT sample_a AS raw FROM " + qname +
+	                     " UNION SELECT DISTINCT sample_b FROM " + qname + ") WHERE raw IS NOT NULL ORDER BY raw"
+	               : "SELECT id FROM (SELECT sample_a::VARCHAR AS id FROM " + qname +
+	                     " UNION SELECT sample_b::VARCHAR FROM " + qname + ") WHERE id IS NOT NULL ORDER BY id";
 	auto res = conn.Query(id_query);
 	if (res->HasError()) {
 		throw InvalidInputException("%s: failed to enumerate ids of distance-table '%s': %s", caller_name, table_name,
@@ -297,6 +316,14 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 			const auto ii = id_u.sel->get_index(i);
 			if (id_u.validity.RowIsValid(ii)) {
 				out.sorted_ids.emplace_back(id_data[ii].GetString());
+			}
+		}
+		if (integer_ids) {
+			UnifiedVectorFormat int_u;
+			chunk->data[1].ToUnifiedFormat(int_u);
+			auto int_data = UnifiedVectorFormat::GetData<int64_t>(int_u);
+			for (idx_t i = 0; i < rn; ++i) {
+				out.integer_ids.push_back(int_data[int_u.sel->get_index(i)]);
 			}
 		}
 	}
@@ -352,11 +379,22 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 
 	// id → sorted index. The dictionary is already in the sorted order that is the
 	// contract shared with build_dictionary / FromCoo, so cells can be written at
-	// their final positions during the scan — no insertion-order remap step.
-	std::unordered_map<std::string, uint32_t> index;
-	index.reserve(n * 2);
-	for (uint32_t k = 0; k < n; ++k) {
-		index.emplace(sample_ids[k], k);
+	// their final positions during the scan — no insertion-order remap step. Integer
+	// ids are matched on their value; others on their text, through views of
+	// sample_ids (no string built per row).
+	const bool integer_ids = !ids.integer_ids.empty();
+	std::unordered_map<int64_t, uint32_t> integer_index;
+	std::unordered_map<std::string_view, uint32_t> text_index;
+	if (integer_ids) {
+		integer_index.reserve(n * 2);
+		for (uint32_t k = 0; k < n; ++k) {
+			integer_index.emplace(ids.integer_ids[k], k);
+		}
+	} else {
+		text_index.reserve(n * 2);
+		for (uint32_t k = 0; k < n; ++k) {
+			text_index.emplace(sample_ids[k], k);
+		}
 	}
 
 	// ── Pass 2: stream the distances straight into the matrix ──
@@ -373,15 +411,51 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	// then fails on the very next query.
 	auto conn = MakeReadOnlyHelperConnection(context);
 	const auto qname = SQLIdentifier::ToString(table_name);
-	auto result = SubmitStream(conn, "SELECT sample_a::VARCHAR, sample_b::VARCHAR, distance::DOUBLE FROM " + qname);
+	const std::string id_cast = integer_ids ? "::BIGINT" : "::VARCHAR";
+	auto result =
+	    SubmitStream(conn, "SELECT sample_a" + id_cast + ", sample_b" + id_cast + ", distance::DOUBLE FROM " + qname);
 	if (result->HasError()) {
 		throw InvalidInputException("%s: failed to read distance-table '%s': %s", caller_name, table_name,
 		                            result->GetError());
 	}
 
+	// Both ids came from this same relation in pass 1, so a miss means the relation
+	// did not return the same rows twice — a volatile or concurrently-changing source
+	// (e.g. a view over random()/nextval, or a file rewritten between passes). Fail
+	// loud: silently dropping the row would report an incomplete matrix and blame the
+	// data.
+	const auto unstable = [&](const std::string &id) {
+		return InvalidInputException(
+		    "%s: distance-table '%s' returned different rows on a second scan (sample id '%s' was not in "
+		    "the enumerated id set); it must be stable across scans — materialize it into a table first",
+		    caller_name, table_name, id);
+	};
+	const auto find_integer = [&](int64_t id) {
+		const auto it = integer_index.find(id);
+		if (it == integer_index.end()) {
+			throw unstable(std::to_string(id));
+		}
+		return it->second;
+	};
+	const auto find_text = [&](const string_t &id) {
+		const auto it = text_index.find(std::string_view(id.GetData(), id.GetSize()));
+		if (it == text_index.end()) {
+			throw unstable(id.GetString());
+		}
+		return it->second;
+	};
+
 	DenseDistanceMatrix out;
 	try {
 		miint::unifrac::DenseDistanceMatrixBuilder builder(n, sample_ids);
+		// Condensed tables usually come grouped by sample_a, with sample_b running up
+		// the sorted ids: reuse sample_a's last lookup, and try the id after the last
+		// sample_b before hashing.
+		bool have_last = false;
+		int64_t last_integer = 0;
+		std::string last_text;
+		uint32_t last_index = 0;
+		uint32_t next_b = 0;
 		while (auto chunk = result->Fetch()) {
 			const idx_t rn = chunk->size();
 			if (rn == 0) {
@@ -391,8 +465,6 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 			chunk->data[0].ToUnifiedFormat(a_u);
 			chunk->data[1].ToUnifiedFormat(b_u);
 			chunk->data[2].ToUnifiedFormat(d_u);
-			auto a_data = UnifiedVectorFormat::GetData<string_t>(a_u);
-			auto b_data = UnifiedVectorFormat::GetData<string_t>(b_u);
 			auto d_data = UnifiedVectorFormat::GetData<double>(d_u);
 			for (idx_t i = 0; i < rn; ++i) {
 				const auto ai = a_u.sel->get_index(i);
@@ -409,20 +481,32 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 				if (std::isnan(dv)) {
 					continue; // NaN distance → "not provided"
 				}
-				// Both ids came from this same relation in pass 1, so a miss means
-				// the relation did not return the same rows twice — a volatile or
-				// concurrently-changing source (e.g. a view over random()/nextval,
-				// or a file rewritten between passes). Fail loud: silently dropping
-				// the row would report an incomplete matrix and blame the data.
-				const auto ia = index.find(a_data[ai].GetString());
-				const auto ib = index.find(b_data[bi].GetString());
-				if (ia == index.end() || ib == index.end()) {
-					throw InvalidInputException(
-					    "%s: distance-table '%s' returned different rows on a second scan (sample id '%s' was not in "
-					    "the enumerated id set); it must be stable across scans — materialize it into a table first",
-					    caller_name, table_name, ia == index.end() ? a_data[ai].GetString() : b_data[bi].GetString());
+				uint32_t ia, ib;
+				if (integer_ids) {
+					const auto a = UnifiedVectorFormat::GetData<int64_t>(a_u)[ai];
+					if (!have_last || a != last_integer) {
+						last_index = find_integer(a);
+						last_integer = a;
+						have_last = true;
+					}
+					ia = last_index;
+					const auto b = UnifiedVectorFormat::GetData<int64_t>(b_u)[bi];
+					ib = next_b < n && ids.integer_ids[next_b] == b ? next_b : find_integer(b);
+				} else {
+					const auto &a = UnifiedVectorFormat::GetData<string_t>(a_u)[ai];
+					const std::string_view a_view(a.GetData(), a.GetSize());
+					if (!have_last || a_view != last_text) {
+						last_index = find_text(a);
+						last_text.assign(a_view);
+						have_last = true;
+					}
+					ia = last_index;
+					const auto &b = UnifiedVectorFormat::GetData<string_t>(b_u)[bi];
+					ib = next_b < n && std::string_view(b.GetData(), b.GetSize()) == sample_ids[next_b] ? next_b
+					                                                                                    : find_text(b);
 				}
-				builder.Add(ia->second, ib->second, dv);
+				next_b = ib + 1;
+				builder.Add(ia, ib, dv);
 			}
 		}
 		out.matrix = builder.Finish();
