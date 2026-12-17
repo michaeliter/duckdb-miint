@@ -356,6 +356,8 @@ list(
   src/placement_table_reader.cpp
   src/procrustes_core.cpp
   src/procrustes_function.cpp
+  src/mantel_core.cpp
+  src/mantel_function.cpp
   src/qc_algorithms.cpp
   src/qc_functions.cpp
   src/QualScore.cpp
@@ -519,6 +521,7 @@ list(
   src/paf_parser.cpp
   src/pick_anchors.cpp
   src/PileupWalker.cpp
+  src/mantel_core.cpp
   src/procrustes_core.cpp
   src/qc_algorithms.cpp
   src/QualScore.cpp
@@ -608,6 +611,7 @@ list(
   test/cpp/test_paf_parser.cpp
   test/cpp/test_PickAnchors.cpp
   test/cpp/test_Procrustes.cpp
+  test/cpp/test_Mantel.cpp
   test/cpp/test_qc_algorithms.cpp
   test/cpp/test_QualScore.cpp
   test/cpp/test_RemoteFileHelper.cpp

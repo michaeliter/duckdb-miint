@@ -314,6 +314,7 @@ const std::vector<Entry> INVENTORY {
 	{"fit_classifier", Class::ONE_THREAD, ""},
 	{"fit_regressor", Class::ONE_THREAD, ""},
 	{"krepp_index_create", Class::ONE_THREAD, ""},
+	{"mantel", Class::ONE_THREAD, ""},
 	{"massql", Class::NO_ORDER, ""},
 	{"match_short_barcodes", Class::NO_ORDER, ""},
 	{"miint_versions", Class::ONE_THREAD, ""},

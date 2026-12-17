@@ -21,7 +21,7 @@ Methods to estimate alpha and beta diversity, and supporting statistics.
 - [Progressive PCoA (from community distances)](#progressive-pcoa-from-community-distances) - the same, tree-free: block-wise Bray-Curtis/Jaccard/… straight from a feature table
 - [PERMANOVA (from a distance table)](#permanova-from-a-distance-table) - metric-agnostic PERMANOVA over any condensed distance table
 - [Sequential PERMANOVA (adonis)](#sequential-permanova-adonis) - several terms fitted in order (vegan's adonis2), with permutations free or restricted to strata
-- [Mantel test](scikit_bio.md#skb_mantel) - `skb_mantel`: correlate two condensed distance tables, with a permutation p-value (computed by scikit-bio)
+- [Mantel test](#mantel-test) - `mantel`: correlate two condensed distance tables, with a permutation p-value; `skb_mantel` adds Kendall's tau
 - [Two-sample Kolmogorov-Smirnov test](#two-sample-kolmogorov-smirnov-test) - `ks_2samp` over two numeric lists, with SciPy-exact p-values
 - [Sample clustering (k-means and UPGMA)](#sample-clustering-k-means-and-upgma) - group samples from ordination coordinates or a distance table
 - [UniFrac PCoA](#unifrac-pcoa) - UniFrac distance + Principal Coordinates Analysis
@@ -390,7 +390,34 @@ SELECT corr(x.distance, y.distance) AS mantel_r
 FROM dm_weighted x JOIN dm_unweighted y USING (sample_a, sample_b);
 ```
 
-For the permutation **p-value**, or a Spearman or Kendall's tau correlation, use [`skb_mantel`](scikit_bio.md#skb_mantel). Its Pearson `statistic` is this same correlation; only the p-value needs it.
+For the permutation **p-value**, or a Spearman correlation, use [`mantel`](#mantel-test); for Kendall's tau, [`skb_mantel`](scikit_bio.md#skb_mantel). Their Pearson `statistic` is this same correlation; only the p-value needs them.
+
+#### Mantel test
+
+`mantel(x, y, ...)` is the Mantel test of two condensed distance relations over the same samples, as scikit-bio's `mantel(strict=True)`: the Pearson (or Spearman) correlation of their distances, with a p-value from permuting one matrix's samples. Unlike [`skb_mantel`](scikit_bio.md#skb_mantel) it runs in-process, in the browser too.
+
+```sql
+SELECT * FROM mantel('dm_weighted', 'dm_unweighted', method := 'spearman', seed := 42);
+```
+
+**Parameters:**
+
+| Parameter | Type and default | Description |
+| --- | --- | --- |
+| `x`, `y` | VARCHAR | names of the two condensed distance relations exposing `(sample_a, sample_b, distance)` |
+| `method` | VARCHAR, default `'pearson'` | `'pearson'`, or `'spearman'` (the Pearson correlation of average ranks) |
+| `alternative` | VARCHAR, default `'two-sided'` | `'two-sided'` counts permutations with \|r\| at least the observed; `'greater'` and `'less'` one tail |
+| `n_permutations` | INTEGER, default 999 | permutations for the p-value; `0` gives a NULL p-value |
+| `seed` | INTEGER, default -1 | permutation seed; `-1` = unseeded |
+| `threads` | INTEGER, default 0 | threads; `0` follows DuckDB's thread count |
+
+**Output:** one row, `(statistic, p_value, n)`. `statistic` is NULL when either relation's distances are all equal (a correlation is undefined), and so then is `p_value`.
+
+**Behavior:**
+
+- **The same samples:** both relations must cover the same sample set, else an error names a sample one lacks; the order and orientation of their rows do not matter. Each is read as [`pcoa`](#pcoa-from-a-distance-table) reads one, completeness included; at least 3 samples are needed.
+- **p-value:** (1 + the number of permutations as extreme as the data) / (1 + `n_permutations`), in double precision. A `seed` gives the same p-value on every platform and at any `threads`.
+- **Cost:** n²/2 reads per permutation, spread over the threads: about 0.5 s for 999 permutations of 2,000 samples on 8 threads.
 
 ---
 

@@ -105,6 +105,7 @@ is_unmapped
 krepp_index_create
 ks_2samp
 lineage_rank
+mantel
 massdefect
 massql
 massql_to_sql

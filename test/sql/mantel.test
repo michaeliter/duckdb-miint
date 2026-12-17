@@ -1,0 +1,73 @@
+# name: test/sql/mantel.test
+# description: mantel — the Mantel test of two condensed distance relations over the same samples, as scikit-bio's mantel(strict=True).
+# group: [sql]
+
+require miint
+
+statement ok
+CREATE TABLE dx AS SELECT * FROM (VALUES
+    ('a', 'b', 0.30), ('a', 'c', 0.50), ('a', 'd', 0.70), ('a', 'e', 0.60), ('a', 'f', 0.40),
+    ('b', 'c', 0.45), ('b', 'd', 0.65), ('b', 'e', 0.55), ('b', 'f', 0.50),
+    ('c', 'd', 0.35), ('c', 'e', 0.50), ('c', 'f', 0.60),
+    ('d', 'e', 0.30), ('d', 'f', 0.55),
+    ('e', 'f', 0.40)
+) AS t(sample_a, sample_b, distance);
+
+# the same samples in another order and orientation, with tied distances
+statement ok
+CREATE TABLE dy AS SELECT * FROM (VALUES
+    ('f', 'e', 1.0), ('f', 'd', 2.0), ('f', 'c', 3.0), ('f', 'b', 2.0), ('f', 'a', 2.0),
+    ('e', 'd', 1.0), ('e', 'c', 2.0), ('e', 'b', 2.0), ('e', 'a', 3.0),
+    ('d', 'c', 1.0), ('d', 'b', 3.0), ('d', 'a', 3.0),
+    ('c', 'b', 2.0), ('c', 'a', 2.0),
+    ('b', 'a', 1.0)
+) AS t(sample_a, sample_b, distance);
+
+# scikit-bio 0.7.4: pearson 0.9236236077106187, spearman 0.9257414772001391
+query RRI
+SELECT round(statistic, 13), p_value, n FROM mantel('dx', 'dy', n_permutations := 0);
+----
+0.9236236077106	NULL	6
+
+query R
+SELECT round(statistic, 13) FROM mantel('dx', 'dy', method := 'spearman', n_permutations := 0);
+----
+0.9257414772001
+
+query I
+SELECT count(DISTINCT p_value) FROM (
+    SELECT p_value FROM mantel('dx', 'dy', seed := 7, threads := 1)
+    UNION ALL SELECT p_value FROM mantel('dx', 'dy', seed := 7, threads := 3)
+);
+----
+1
+
+query I
+SELECT p_value > 0 AND p_value < 0.2 FROM mantel('dx', 'dy', alternative := 'greater', seed := 7);
+----
+true
+
+statement ok
+CREATE TABLE dz AS SELECT * FROM dx WHERE sample_b <> 'f' AND sample_a <> 'f'
+UNION ALL SELECT 'a', 'g', 0.5 UNION ALL SELECT 'b', 'g', 0.5 UNION ALL SELECT 'c', 'g', 0.5
+UNION ALL SELECT 'd', 'g', 0.5 UNION ALL SELECT 'e', 'g', 0.5;
+
+statement error
+SELECT * FROM mantel('dx', 'dz');
+----
+sample 'f' is in 'dx' but not in 'dz'
+
+statement error
+SELECT * FROM mantel('dx', 'dy', method := 'kendall');
+----
+method must be 'pearson' or 'spearman'
+
+statement error
+SELECT * FROM mantel('dx', 'dy', alternative := 'both');
+----
+alternative must be
+
+statement error
+SELECT * FROM mantel('dx', 'dy', n_permutations := -2);
+----
+n_permutations must be >= 0
