@@ -189,13 +189,15 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 	}
 	std::vector<double> shuffled(static_cast<std::size_t>(n) * d);
 
-	// A trial that fits as well as the data counts (as in vegan's protest and
-	// miint's mantel and adonis): a permutation that reproduces the data, or one
-	// of its symmetries, is as extreme as the data. Without them a few samples
-	// would give p-values below the 1/n! an exact test allows. The tolerance
-	// absorbs the last bits the trial's path and the fit's differ in.
-	const double cutoff = true_m2 + 1e-9 * std::max(true_m2, 1e-12);
-	uint32_t below = 0;
+	// vegan's protest (the reference implementation of Jackson 1995):
+	// Pval <- (sum(perm >= t0 - EPS) + 1) / (np + 1), EPS = sqrt(.Machine$double.eps), on the Procrustes
+	// correlation t = sqrt(1 - m^2). A trial that fits as well as the data counts: a permutation that
+	// reproduces the data, or one of its symmetries, is as extreme as the data, and without them a few
+	// samples would give p-values below the 1/n! an exact test allows. EPS absorbs the last bits the
+	// trial's path and the fit's differ in.
+	const double eps = std::sqrt(std::numeric_limits<double>::epsilon());
+	const double cutoff = std::sqrt(std::max(0.0, 1.0 - true_m2)) - eps;
+	uint32_t at_least = 0;
 	for (uint32_t trial = 0; trial < permutations; ++trial) {
 		::miint::ordination::detail::Shuffle(perm, rng);
 		for (uint32_t r = 0; r < n; ++r) {
@@ -205,11 +207,11 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 				dst[k] = src[k];
 			}
 		}
-		if (FullDisparity(ref, shuffled.data(), n, d) <= cutoff) {
-			++below;
+		if (std::sqrt(std::max(0.0, 1.0 - FullDisparity(ref, shuffled.data(), n, d))) >= cutoff) {
+			++at_least;
 		}
 	}
-	return static_cast<double>(below + 1) / static_cast<double>(permutations + 1);
+	return static_cast<double>(at_least + 1) / static_cast<double>(permutations + 1);
 }
 
 } // namespace miint::procrustes
